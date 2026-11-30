@@ -183,7 +183,7 @@ function renderPanel() {
         : useFactoryImu ? ['camera', 'imu_source', 'geometry']
         : cameraOverride === 'galaxy' ? [...mode.fields, 'camera_intrinsics'] : mode.fields;
     const visibleFields = selected === 'imu' && values.imu.imu_source === 'rion_imu406'
-        ? [...fields, 'imu_port'] : values[selected].marker_dictionary
+        ? [...fields, 'imu_port', 'session'] : values[selected].marker_dictionary
             ? fields.filter(key => !['geometry', 'intrinsics'].includes(key)) : fields;
     const actions = factoryMode
         ? [['capture', '打开 RGB 预览'], ['factory', '读取出厂内参', 'factory_output']]
@@ -204,7 +204,8 @@ function renderPanel() {
         const previewTracking = ['galaxy', 'vcamera'].includes(selected);
         const trackingTitle = key === 'geometry' ? 'Marker 几何或末端 YAML（执行主机，可选）'
             : key === 'intrinsics' ? '追踪用相机内参 YAML（执行主机）' : title;
-        const fieldTitle = selected === 'pivot' && key === 'geometry'
+        const fieldTitle = selected === 'imu' && key === 'session'
+            ? '续采目录或报告（执行主机，留空新建）' : selected === 'pivot' && key === 'geometry'
             ? '已标定的 Marker 几何 YAML（执行主机）'
             : selected === 'imu' && ['geometry', 'intrinsics'].includes(key)
                 ? title.replace('本机', '') : previewTracking ? trackingTitle : title;
@@ -230,7 +231,7 @@ function renderPanel() {
             field.placeholder = hint;
         }
         field.value = values[selected][key] || '';
-        if (!isSelect) {
+        if (!isSelect && !(selected === 'imu' && key === 'session')) {
             const mode = selected;
             field.addEventListener('change', () => saveRecentPath(mode, key, field.value));
         }
@@ -269,7 +270,7 @@ function renderPanel() {
             const optional = usePreset ? ['preset'] : [];
             if (selected === 'imu') {
                 optional.push('imu_source');
-                if (values.imu.imu_source === 'rion_imu406') optional.push('imu_port');
+                if (values.imu.imu_source === 'rion_imu406') optional.push('imu_port', 'session');
             }
             if (command === 'capture' && ['galaxy', 'vcamera'].includes(selected)) {
                 if (values[selected].marker_dictionary) {

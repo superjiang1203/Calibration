@@ -201,7 +201,7 @@ function showMount(s) {
     mountHasSamples = Boolean(s.training || s.validation);
     const group = mountPhase === 'train' ? '训练' : '验证';
     document.getElementById('mountSample').textContent = `采集${group}姿态（空格）`;
-    const count = `当前：${group}组 · 训练 ${s.training}/${s.min_training} · 独立验证 ${s.validation}/${s.min_validation}`;
+    const count = `${s.resumed ? '已载入旧样本 · ' : ''}当前：${group}组 · 训练 ${s.training}/${s.min_training} · 独立验证 ${s.validation}/${s.min_validation}`;
     const checks = s.result;
     document.getElementById('mountReportPath').textContent = s.report_path
         ? `报告路径（执行主机） ${s.report_path}` : '';

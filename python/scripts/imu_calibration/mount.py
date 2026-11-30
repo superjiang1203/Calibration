@@ -166,7 +166,7 @@ def solve_mount(samples, tip_offset=None):
 
 
 class MountSession:
-    def __init__(self, geometry_sha256, tip_offset, geometry=None, report_path=None):
+    def __init__(self, geometry_sha256, tip_offset, geometry=None, report_path=None, camera_type=None):
         self.lock = Lock()
         self.recent = deque(maxlen=180)
         self.samples = []
@@ -179,6 +179,28 @@ class MountSession:
         self.phase = "train"
         self.solve_error = None
         self.finished = False
+        self.camera_type = camera_type
+        self.camera_epoch = None
+        self.reference_revision = None
+        self.resumed = False
+
+    def resume(self, source):
+        if source != "rion_imu406":
+            raise ValueError("跨会话续采目前仅支持瑞芬 IMU406 重力标定。")
+        report = json.loads(self.report_path.read_text(encoding="utf-8-sig"))
+        if (report.get("schema_version") != 2 or report.get("geometry_sha256") != self.geometry_sha256
+                or report.get("camera_type") not in (None, self.camera_type)):
+            raise ValueError("会话与当前几何 YAML 或相机类型不匹配。")
+        samples = report["samples"]
+        if not samples or any(row.get("source") != source or row.get("imu_up") is None for row in samples):
+            raise ValueError("会话没有可继续使用的瑞芬重力样本。")
+        self.samples = samples
+        self.attempts = report["attempts"]
+        # Resume in training so a failed solve can be supplemented immediately.
+        self.phase = "train"
+        self.solve_error = report.get("solve_error")
+        self.result = report.get("calibration")
+        self.resumed = True
 
     def observe(self, captured, visual, imu):
         # A rejected frame interrupts the stationary window.
@@ -195,7 +217,7 @@ class MountSession:
             return {"training": training, "validation": len(self.samples) - training,
                     "min_training": MIN_TRAIN, "min_validation": MIN_VALIDATION,
                     "tip_available": self.tip_offset is not None, "phase": self.phase,
-                    "finished": self.finished, "solve_error": self.solve_error,
+                    "finished": self.finished, "solve_error": self.solve_error, "resumed": self.resumed,
                     "report_path": str(self.report_path) if self.report_path else None,
                     "result": ({key: self.result[key] for key in (
                         "method", "passed", "validation", "single_pose_validation", "limits_deg",
@@ -205,7 +227,7 @@ class MountSession:
 
     def _report(self):
         return {"schema_version": 2, "geometry_sha256": self.geometry_sha256,
-                "geometry": self.geometry, "tip_offset_mm": self.tip_offset,
+                "geometry": self.geometry, "tip_offset_mm": self.tip_offset, "camera_type": self.camera_type,
                 "samples": list(self.samples), "attempts": list(self.attempts), "phase": self.phase,
                 "calibration": self.result, "solve_error": self.solve_error, "finished": self.finished}
 
@@ -227,10 +249,14 @@ class MountSession:
             self.result = None
             self.solve_error = None
             self.finished = False
+            self.resumed = False
+            self.camera_epoch = self.reference_revision = None
             self.attempts.clear()
             self.phase = "train"
             if self.report_path is not None and self.report_path.exists():
-                self.report_path = self.report_path.with_name(f"imu_mount_{time.time_ns()}.json")
+                parent = self.report_path.parent
+                root = parent.parent if self.report_path.name == "imu_mount_report.json" else parent
+                self.report_path = root / f"imu_mount_{time.time_ns()}" / "imu_mount_report.json"
 
     def next_group(self):
         with self.lock:
@@ -275,7 +301,7 @@ class MountSession:
                 raise ValueError("本次已采集 150 个姿态，请求解或重新开始。")
             if self.samples and self.samples[0]["source"] != source:
                 raise ValueError("IMU 数据源已改变，请重新开始。")
-            if self.samples and self.samples[0]["camera_epoch"] != camera_epoch:
+            if self.camera_epoch is not None and self.camera_epoch != camera_epoch:
                 raise ValueError("相机已重新连接，请清空采样后重新开始。")
             records = [{"capture_monotonic_s": t, "vision": v, "imu": i, "rejection": None}
                        for t, v, i in self.recent if 0 <= now - t <= 1.25]
@@ -298,7 +324,7 @@ class MountSession:
 
     def _capture_pose(self, records, attempt, source, camera_epoch, requested):
         gravity = source == "rion_imu406"
-        revision = self.samples[0]["reference_revision"] if self.samples else None
+        revision = self.reference_revision
         candidates = []
         for row in records:
             v, i = row["vision"], row["imu"]
@@ -369,12 +395,14 @@ class MountSession:
             "camera_epoch": camera_epoch,
         })
         attempt["accepted"] = True
+        self.camera_epoch = camera_epoch
+        self.reference_revision = window[0]["imu"]["reference_revision"]
         self.result = None
         self.solve_error = None
 
     def solve(self, camera_epoch):
         with self.lock:
-            if self.samples and self.samples[0]["camera_epoch"] != camera_epoch:
+            if self.camera_epoch is not None and self.camera_epoch != camera_epoch:
                 raise ValueError("相机已重新连接，请清空采样后重新开始。")
             gravity = self.samples and self.samples[0]["source"] == "rion_imu406"
             try:

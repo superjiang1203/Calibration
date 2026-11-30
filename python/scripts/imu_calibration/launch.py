@@ -10,7 +10,7 @@ import time
 import webbrowser
 import zipfile
 from getpass import getpass
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from threading import Event, Thread
 from urllib.request import ProxyHandler, build_opener
 
@@ -80,6 +80,7 @@ def launch_local(args, producer):
             args.camera,
             "--imu-source",
             args.imu_source,
+            *(["--mount-session", str((ROOT / args.mount_session).resolve())] if args.mount_session else []),
             "--host",
             "127.0.0.1",
             "--port",
@@ -136,6 +137,7 @@ def main():
     parser.add_argument("--camera", choices=("galaxy", "vcamera"), default="galaxy")
     parser.add_argument("--imu-source", choices=("icm42670", "rion_imu406"), default="icm42670")
     parser.add_argument("--imu-port", default="auto")
+    parser.add_argument("--mount-session")
     parser.add_argument("--imu-baud", type=int, default=115200)
     parser.add_argument("--imu-address", type=int, default=0)
     parser.add_argument("--port", type=int, default=8879)
@@ -209,7 +211,12 @@ def main():
             run_remote(ssh, "test", "-x", bridge)
             remote_imu = ["--imu-bridge", bridge]
         project_dir = profile.get("project_dir") or run_remote(ssh, "pwd")
-        mount_output = str(PurePosixPath(project_dir) / "output" / "imu_mount")
+        mount_output = str(PurePosixPath(project_dir) / "data")
+        if args.mount_session:
+            if PureWindowsPath(args.mount_session).drive:
+                parser.error("IMU 续采路径须指向远端执行主机。")
+            session = PurePosixPath(project_dir) / args.mount_session.replace("\\", "/")
+            remote_imu.extend(("--mount-session", str(session)))
         directory = run_remote(ssh, "mktemp", "-d", "/tmp/imu-calibration.XXXXXXXX")
         server = None
         try:

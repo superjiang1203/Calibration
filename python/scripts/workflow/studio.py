@@ -279,7 +279,7 @@ class Studio:
             offline = command in ("calibrate", "verify", "detect")
             if offline and not session:
                 raise ValueError("请输入已有采集会话路径")
-            if session and not (offline or mode == "marker"):
+            if session and not (offline or mode in ("marker", "imu")):
                 raise ValueError("该操作不支持会话路径")
             if bool(calibration_dir) != (command == "verify"):
                 raise ValueError("复核需要指定标定结果目录")
@@ -342,6 +342,10 @@ class Studio:
                     arguments.extend(("--imu-port", imu_port or rion.get("port") or "auto",
                                       "--imu-baud", str(rion.get("baud", 115200)),
                                       "--imu-address", str(rion.get("address", 0))))
+                if session:
+                    if source != "rion_imu406":
+                        raise ValueError("跨会话续采目前仅支持瑞芬 IMU406 重力标定。")
+                    arguments.extend(("--mount-session", session))
                 if camera != "vcamera":
                     arguments.extend(("--intrinsics", intrinsics or config["intrinsics"]))
                 if self.args.ssh:

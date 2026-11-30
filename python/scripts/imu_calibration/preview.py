@@ -402,7 +402,8 @@ def main():
     parser.add_argument("--imu-baud", type=int, default=115200)
     parser.add_argument("--imu-address", type=int, default=0)
     parser.add_argument("--imu-bridge")
-    parser.add_argument("--mount-output", type=Path, default=Path("output/imu_mount"))
+    parser.add_argument("--mount-output", type=Path, default=Path("data"))
+    parser.add_argument("--mount-session", type=Path)
     parser.add_argument("--settings-root", type=Path)
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8788)
@@ -423,8 +424,17 @@ def main():
         tip = np.asarray(geometry.get("tip_offset"), dtype=float)
         if tip.shape == (3,) and np.isfinite(tip).all():
             tip_offset = tip.tolist()
-    report_path = args.mount_output.resolve() / f"imu_mount_{time.time_ns()}.json"
-    mount = MountSession(calibration_sha, tip_offset, geometry_bytes.decode("utf-8"), report_path)
+    report_path = args.mount_output.resolve() / f"imu_mount_{time.time_ns()}" / "imu_mount_report.json"
+    if args.mount_session is not None:
+        report_path = args.mount_session.resolve()
+        if report_path.is_dir():
+            report_path = report_path / "imu_mount_report.json"
+    mount = MountSession(calibration_sha, tip_offset, geometry_bytes.decode("utf-8"), report_path, args.camera)
+    if args.mount_session is not None:
+        try:
+            mount.resume(args.imu_source)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            parser.error(f"无法加载 IMU 采样会话：{error}")
     camera_preferences = photometry_path(args.camera, args.settings_root, scope="imu")
     mount_commands = {f"/imu/mount/{action}" for action in ("sample", "solve", "reset", "next", "previous", "finish")}
     mount_actions = threading.Lock()
