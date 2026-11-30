@@ -10,7 +10,7 @@ import time
 import webbrowser
 import zipfile
 from getpass import getpass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Event, Thread
 from urllib.request import ProxyHandler, build_opener
 
@@ -208,6 +208,8 @@ def main():
                 parser.error("Set the Linux IMU bridge absolute path in the SSH profile's imu_bridge field.")
             run_remote(ssh, "test", "-x", bridge)
             remote_imu = ["--imu-bridge", bridge]
+        project_dir = profile.get("project_dir") or run_remote(ssh, "pwd")
+        mount_output = str(PurePosixPath(project_dir) / "output" / "imu_mount")
         directory = run_remote(ssh, "mktemp", "-d", "/tmp/imu-calibration.XXXXXXXX")
         server = None
         try:
@@ -228,6 +230,8 @@ def main():
                     "--imu-source",
                     args.imu_source,
                     *remote_imu,
+                    "--mount-output",
+                    mount_output,
                     "--host",
                     "127.0.0.1",
                     "--port",

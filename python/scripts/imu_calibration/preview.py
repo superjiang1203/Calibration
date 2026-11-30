@@ -376,17 +376,19 @@ PAGE = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
 IMAGE_ZOOM = (Path(__file__).resolve().parents[1] / "sensor_capture/image_zoom.js").read_bytes()
 
 
-def mount_pose_usable(state, points):
+def mount_pose_rejection(state, points):
     fitting_ids = [mid for mid in state["visible_ids"] if mid != state["held_out_id"]]
     errors = state["per_marker_rmse_px"]
     held_error = state["heldout_rmse_px"]
-    if (not state["pose_found"] or len(fitting_ids) < 2
-            or any(not errors[mid] <= 2.0 for mid in fitting_ids)
-            or (held_error is not None and not held_error <= 3.0)):
-        return False
+    if not state["pose_found"] or len(fitting_ids) < 2:
+        return "insufficient_visual_pose"
+    if any(not errors[mid] <= 2.0 for mid in fitting_ids):
+        return "visual_fit_rms"
+    if held_error is not None and not held_error <= 3.0:
+        return "visual_holdout_rms"
     corners = np.concatenate([points[mid] for mid in fitting_ids])
     singular = np.linalg.svd(corners - corners.mean(axis=0), compute_uv=False)
-    return bool(singular[-1] / np.sqrt(len(corners)) >= 0.5)
+    return "coplanar_markers" if singular[-1] / np.sqrt(len(corners)) < 0.5 else None
 
 
 def main():
@@ -400,6 +402,7 @@ def main():
     parser.add_argument("--imu-baud", type=int, default=115200)
     parser.add_argument("--imu-address", type=int, default=0)
     parser.add_argument("--imu-bridge")
+    parser.add_argument("--mount-output", type=Path, default=Path("output/imu_mount"))
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8788)
     parser.add_argument("--exposure-us", type=float, default=None)
@@ -419,8 +422,9 @@ def main():
         tip = np.asarray(geometry.get("tip_offset"), dtype=float)
         if tip.shape == (3,) and np.isfinite(tip).all():
             tip_offset = tip.tolist()
-    mount = MountSession(calibration_sha, tip_offset)
-    mount_commands = ("/imu/mount/sample", "/imu/mount/solve", "/imu/mount/reset")
+    report_path = args.mount_output.resolve() / f"imu_mount_{time.time_ns()}.json"
+    mount = MountSession(calibration_sha, tip_offset, geometry_bytes.decode("utf-8"), report_path)
+    mount_commands = ("/imu/mount/sample", "/imu/mount/solve", "/imu/mount/reset", "/imu/mount/next")
     mount_actions = threading.Lock()
     points = {
         int(mid): np.array(q, np.float64)
@@ -677,20 +681,41 @@ def main():
                         if self.path == "/imu/mount/reset":
                             mount.reset()
                             imu_state.reset()
+                        elif self.path == "/imu/mount/next":
+                            mount.next_group()
                         else:
                             with lock:
                                 if not active.is_set() or not shared["camera_open"]:
                                     raise ValueError("请先连接相机")
                                 camera_epoch = shared["camera_epoch"]
+                                calibration_frame = shared.get("calibration_frame")
                             if self.path == "/imu/mount/sample":
-                                mount.capture(packet["split"], imu_state.selected_source(), camera_epoch)
+                                def save_frame(records, path, pose):
+                                    if calibration_frame is None:
+                                        return None
+                                    sequence, image = calibration_frame
+                                    if not any(row["vision"]["sequence"] == sequence for row in records):
+                                        return None
+                                    image_path = path.parent / path.stem / f"pose_{pose:03d}.png"
+                                    try:
+                                        ok, encoded = cv2.imencode(".png", image, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+                                    except cv2.error as error:
+                                        raise ValueError(str(error)) from error
+                                    if not ok:
+                                        raise ValueError("原始帧 PNG 编码失败。")
+                                    image_path.parent.mkdir(parents=True, exist_ok=True)
+                                    image_path.write_bytes(encoded.tobytes())
+                                    return {"path": image_path.relative_to(path.parent).as_posix(), "sequence": sequence}
+
+                                mount.capture(packet.get("split"), imu_state.selected_source(), camera_epoch,
+                                              imu_state.samples_between, save_frame)
                                 imu_state.reset()
                             else:
                                 result = mount.solve(camera_epoch)
-                                if result["passed"]:
+                                if result["passed"] and "camera_from_imu_world" in result:
                                     imu_state.apply_mount(result)
                     status, response = 200, mount.status()
-                except (ValueError, KeyError, TypeError) as error:
+                except (ValueError, KeyError, TypeError, OSError) as error:
                     status, response = 400, {"error": str(error)}
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -986,8 +1011,6 @@ def main():
                         if not first_frame and time.monotonic() - stage_started >= 5:
                             raise TimeoutError("5 秒内未收到相机首帧")
                         continue
-                    if gray.ndim == 3:
-                        gray = cv2.cvtColor(gray, cv2.COLOR_BGR2GRAY)
                     if [gray.shape[1], gray.shape[0]] != size:
                         raise ValueError(
                             "Camera image size differs from calibrated size"
@@ -1058,7 +1081,8 @@ def main():
             if sequence == last_sequence:
                 stop.wait(0.015)
                 continue
-            gray, captured, k, d = frame
+            original, captured, k, d = frame
+            gray = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY) if original.ndim == 3 else original
             last_sequence = sequence
             observed, rejected = detect(gray, detector, points)
             processed += 1
@@ -1089,6 +1113,15 @@ def main():
                 cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tobytes()
                 for im in (full, zoom)
             ]
+            observation = dict(
+                state, measured_corners_px={str(mid): corners.tolist() for mid, corners in observed.items()},
+                camera_matrix=k.tolist(), distortion_coefficients=d.ravel().tolist(),
+                image_size=list(gray.shape[1::-1]),
+                quality_rejection="camera_settings_pending" if setting_pending.is_set()
+                else mount_pose_rejection(state, points),
+            )
+            matched_imu = imu_state.sample_near(captured)
+            mount.observe(captured, observation, matched_imu)
             with ready:
                 if not active.is_set() or not shared["camera_open"] or camera_epoch != shared["camera_epoch"]:
                     continue
@@ -1097,12 +1130,9 @@ def main():
                     zoom=encoded[1],
                     state=state,
                     updated=time.monotonic(),
+                    calibration_frame=(sequence, original),
                 )
                 ready.notify_all()
-            if active.is_set() and not setting_pending.is_set() and mount_pose_usable(state, points):
-                mount.observe(captured, state, imu_state.sample_near(captured))
-            else:
-                mount.observe(captured, None, None)
             if processed % 30 == 0:
                 print("LIVE", json.dumps(state), flush=True)
     finally:

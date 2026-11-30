@@ -29,6 +29,7 @@ class CaptureView:
     def __init__(self):
         self.web = os.environ.get("CALIBRATION_CAPTURE_WEB") == "1"
         self.images = {}
+        self.image_scales = {}
         self.frames = {}
         self.published = 0.0
         self.next_preview = 0.0
@@ -353,6 +354,17 @@ class CaptureView:
         if not self.web:
             cv2.namedWindow(title, cv2.WINDOW_NORMAL)
             cv2.resizeWindow(title, width, height)
+            self.image_scales[title] = 1.0
+            cv2.setMouseCallback(title, self.zoom_window, title)
+
+    def zoom_window(self, event, _x, _y, flags, title):
+        modifiers = cv2.EVENT_FLAG_ALTKEY | cv2.EVENT_FLAG_CTRLKEY | cv2.EVENT_FLAG_SHIFTKEY
+        if event != cv2.EVENT_MOUSEWHEEL or flags & modifiers != cv2.EVENT_FLAG_ALTKEY:
+            return
+        delta = (flags >> 16) & 0xffff
+        if delta:
+            scale = self.image_scales[title]
+            self.image_scales[title] = max(1.0, min(8.0, scale * (1 / 1.15 if delta & 0x8000 else 1.15)))
 
     def show(self, title, image):
         if self.video_requested.is_set():
@@ -363,6 +375,12 @@ class CaptureView:
                 self.log(f"录像失败：{error}")
         self.images[title] = image if self.web else None
         if not self.web:
+            scale = self.image_scales.get(title, 1.0)
+            if scale > 1:
+                height, width = image.shape[:2]
+                w, h = max(1, round(width / scale)), max(1, round(height / scale))
+                x, y = (width - w) // 2, (height - h) // 2
+                image = cv2.resize(image[y:y + h, x:x + w], (width, height))
             cv2.imshow(title, image)
 
     def write_video_frame(self, image):

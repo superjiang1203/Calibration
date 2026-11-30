@@ -31,20 +31,20 @@ input[type=number]{width:7em}
 <section class="panel imu-options" aria-labelledby="mountTitle">
 <h3 id="mountTitle">IMU 安装旋转标定</h3>
 <p>保持相机固定。绕不同轴倾斜、滚转靶标，画面中保留至少两个非共面码，停稳约 1 秒后采样。</p>
-<p><button id="mountTrain" onclick="mountCommand('sample',{split:'train'})" disabled>采训练姿态</button>
-<button id="mountValidation" onclick="mountCommand('sample',{split:'validation'})" disabled>采验证姿态</button>
+<p><button id="mountSample" onclick="mountCommand('sample',{split:mountPhase})" disabled>采集训练姿态（空格）</button>
+<button id="mountNext" onclick="mountCommand('next')" disabled>下一组：独立验证（N）</button>
 <button id="mountSolve" onclick="mountCommand('solve')" disabled>求解并验证</button>
 <button id="mountReset" onclick="mountCommand('reset')" disabled>清空采样</button>
 <a href="/imu/mount/report" download>下载标定报告</a></p>
 <p id="mountStatus" role="status"></p><p id="mountMessage" role="status"></p>
-<small id="mountTip"></small></section>
-<details class="panel imu-options"><summary>IMU 坐标设置和调试状态</summary>
+<small id="mountTip"></small><p><small id="mountReportPath"></small></p></section>
+<details class="panel imu-options"><summary>IMU 坐标设置</summary>
 <p><select id="source" onchange="command('/imu/reset',{source:this.value})"><option value="icm42670">ICM42670 EKF</option><option value="jy931">JY931</option><option value="rion_imu406" hidden disabled>瑞芬 IMU406</option></select>
 <button onclick="command('/imu/align')">将当前 IMU 姿态对齐视觉轴</button><button onclick="command('/imu/reset')">恢复原始姿态</button></p>
 <p id="rate">测量实际姿态更新频率…</p><p class="warn" id="mode">等待 IMU 数据</p>
 <small>原始四元数按 WXYZ、主动旋转显示。欧拉角约定 R = Rz(yaw) Ry(pitch) Rx(roll)。单次对齐只让当前两套轴重合，假设安装轴一致；它不是安装外参标定，不能据此判断绝对姿态精度。相机和 IMU 未做硬件同步。IMU 数据超过 500 ms 会隐藏叠加轴。</small>
 <p>绿：检测角点；红：几何投影；黄：残差。至少三个码时轮流留出一个完整码验证。</p>
-<p id="message"></p><pre id="state">正在连接…</pre></details></main>
+<p id="message" role="status"></p></details></main>
 <script src="/image_zoom.js"></script>
 <script>
 if (typeof mountImageZoom === 'function') {
@@ -65,6 +65,9 @@ let mountBusy = false;
 let mountCameraOpen = false;
 let mountCanSolve = false;
 let mountHasSamples = false;
+let mountPhase = 'train';
+let mountCanAdvance = false;
+bindCaptureShortcuts(document.getElementById('mountSample'), document.getElementById('mountNext'));
 
 function updateCameraControls() {
     const settingLocked = changingSetting || settingPendingRemote;
@@ -72,7 +75,9 @@ function updateCameraControls() {
     document.getElementById('disconnectCamera').disabled = settingLocked || cameraCommandPending || !acquisitionRequested;
     for (const control of document.querySelectorAll('.imu-options button, .imu-options select')) control.disabled = settingLocked;
     const canCapture = mountCameraOpen && !mountBusy && !settingLocked && !cameraCommandPending;
-    for (const id of ['mountTrain', 'mountValidation']) document.getElementById(id).disabled = !canCapture;
+    document.getElementById('mountSample').disabled = !canCapture;
+    document.getElementById('mountNext').hidden = mountPhase === 'validation';
+    document.getElementById('mountNext').disabled = !canCapture || !mountCanAdvance;
     document.getElementById('mountSolve').disabled = !canCapture || !mountCanSolve;
     document.getElementById('mountReset').disabled = !mountHasSamples || mountBusy || settingLocked;
     if (settingLocked) {
@@ -176,10 +181,32 @@ async function command(path, body = {}) {
 }
 
 function showMount(s) {
-    mountCanSolve = s.training >= s.min_training && s.validation >= s.min_validation;
+    mountPhase = s.phase;
+    mountCanAdvance = mountPhase === 'train' && s.training >= s.min_training;
+    mountCanSolve = mountPhase === 'validation' && s.validation >= s.min_validation;
     mountHasSamples = Boolean(s.training || s.validation);
-    const count = `训练 ${s.training}/${s.min_training} · 独立验证 ${s.validation}/${s.min_validation}`;
+    const group = mountPhase === 'train' ? '训练' : '验证';
+    document.getElementById('mountSample').textContent = `采集${group}姿态（空格）`;
+    const count = `当前：${group}组 · 训练 ${s.training}/${s.min_training} · 独立验证 ${s.validation}/${s.min_validation}`;
     const checks = s.result;
+    document.getElementById('mountReportPath').textContent = s.report_path
+        ? `报告路径（执行主机） ${s.report_path}` : '';
+    if (checks?.method === 'static_accelerometer_gravity') {
+        const errors = checks.validation.gravity_error_deg;
+        const influence = checks.leave_one_pose_out;
+        const changes = influence.flatMap(row => row.mount_change_deg === undefined ? [] : [row.mount_change_deg]);
+        const failed = influence.filter(row => row.error).map(row => row.pose);
+        const sensitive = influence.filter(row => row.mount_change_deg > checks.limits_deg.single_pose_influence)
+            .map(row => row.pose);
+        document.getElementById('mountStatus').textContent =
+            `${count} · ${checks.passed ? '重力方向验收通过' : '重力方向验收未通过'} · 留出 RMS ${errors.rms.toFixed(3)}°，最大 ${errors.max.toFixed(3)}°（限值 ${checks.limits_deg.rms}° / ${checks.limits_deg.max}°）`;
+        document.getElementById('mountTip').textContent =
+            `逐组删除最大变化 ${changes.length ? Math.max(...changes).toFixed(3) + '°' : '—'}（限值 ${checks.limits_deg.single_pose_influence}°）。` +
+            (failed.length ? `删除组 ${failed.join('、')} 后约束不足。` : '') +
+            (sensitive.length ? `需复查或补采的姿态组 ${sensitive.join('、')}。` : '') +
+            '此结果标定安装旋转。实时航向需要视觉参考。';
+        return;
+    }
     const errors = checks?.validation.rotation_error_deg;
     const tips = checks?.validation.tip_orientation_difference_mm;
     const bound = checks?.validation.tip_rotation_bound_mm;
@@ -205,8 +232,10 @@ async function mountCommand(action, body = {}) {
         if (!response.ok) throw new Error(data.error);
         showMount(data);
         if (action === 'sample') message.textContent = '已记录。换一个姿态，停稳后再采。';
-        if (action === 'solve') message.textContent = data.result.passed
-            ? '已应用安装旋转。' : '未应用此解，请查看报告和留出姿态误差。';
+        if (action === 'next') message.textContent = '已进入独立验证组。请换一个未用于训练的姿态。';
+        if (action === 'solve') message.textContent = data.result.method === 'static_accelerometer_gravity'
+            ? '已保存安装旋转和完整采样报告。' : data.result.passed
+                ? '已应用安装旋转。' : '未应用此解，请查看报告和留出姿态误差。';
     } catch (error) {
         message.textContent = error.message;
     } finally {
@@ -291,9 +320,8 @@ setInterval(async () => {
         settingPendingRemote = Boolean(s.settings_pending);
         statusFailures = 0;
         connectionStatus.hidden = true;
-        const imu = s.imu || {};
         mountCameraOpen = s.camera_open && s.acquisition_requested;
-        if (s.imu_mount) showMount(s.imu_mount);
+        if (s.imu_mount && !mountBusy) showMount(s.imu_mount);
         showCameraLog(s.camera_logs || []);
         document.getElementById('cameraState').textContent = cameraStates[s.state] || s.state;
         if (!cameraCommandPending) {
@@ -301,17 +329,6 @@ setInterval(async () => {
             updateCameraControls();
         }
         if (!changingSetting) showCameraSettings(s.camera_settings || {});
-        let compact = {
-            ...s
-        };
-        delete compact.imu;
-        delete compact.imu_mount;
-        delete compact.camera_logs;
-        compact.imu_connected = imu.connected;
-        compact.imu_samples = imu.received_samples;
-        compact.imu_sources = Object.keys(imu.sources || {});
-        compact.jy931_status = imu.jy931_status;
-        document.querySelector('#state').textContent = JSON.stringify(compact, null, 2)
     } catch (error) {
         if (++statusFailures >= 2) {
             connectionStatus.textContent = '暂时无法读取相机状态，正在重试…';

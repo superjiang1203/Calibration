@@ -1,15 +1,13 @@
 function mountImageZoom(content, image) {
     const viewport = document.createElement('div');
     viewport.style.cssText = 'overflow:auto;max-height:70vh;touch-action:pan-x pan-y;background:#080e15;border-radius:6px';
-    const toolbar = document.createElement('div');
-    toolbar.style.cssText = 'display:flex;justify-content:center;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 0 2px';
-    content.before(toolbar, viewport);
+    const caption = document.createElement('p');
+    caption.style.cssText = 'text-align:center;font-size:12px;margin:4px 0;color:#a9bacb';
+    content.before(viewport);
     viewport.append(content);
-    viewport.after(toolbar);
+    viewport.after(caption);
     content.style.cssText += ';display:block;position:relative;max-width:none;margin:0 auto';
     image.style.cssText += ';display:block;width:100%;height:auto;max-width:none;max-height:none;margin:0 auto';
-    const level = document.createElement('output');
-    level.setAttribute('aria-live', 'polite');
     let scale = 1;
     function fitWidth() {
         return Math.min(viewport.clientWidth,
@@ -20,7 +18,7 @@ function mountImageZoom(content, image) {
         if (image.naturalWidth && viewport.clientWidth) {
             content.style.width = fitWidth() * scale + 'px';
         }
-        level.textContent = Math.round(scale * 100) + '%';
+        caption.textContent = 'Alt + 滚轮缩放 · ' + Math.round(scale * 100) + '%';
         viewport.style.cursor = scale > 1 ? 'grab' : 'zoom-in';
     }
     function change(next, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
@@ -36,17 +34,9 @@ function mountImageZoom(content, image) {
         viewport.scrollLeft += dx * scale / old + nextBox.left - box.left - x;
         viewport.scrollTop += dy * scale / old + nextBox.top - box.top - y;
     }
-    for (const [label, action] of [['−', () => change(scale / 1.25)],
-        ['+', () => change(scale * 1.25)], ['适应画面', () => change(1)]]) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = label;
-        button.onclick = action;
-        toolbar.append(button);
-    }
-    toolbar.append(level);
     viewport.addEventListener('wheel', event => {
-        if (!image.naturalWidth) return;
+        if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+                !event.deltaY || !image.naturalWidth) return;
         event.preventDefault();
         const box = viewport.getBoundingClientRect();
         change(scale * (event.deltaY < 0 ? 1.15 : 1 / 1.15),
@@ -70,4 +60,22 @@ function mountImageZoom(content, image) {
     observer.observe(viewport);
     layout();
     return () => observer.disconnect();
+}
+
+function bindCaptureShortcuts(save, next) {
+    const activate = code => {
+        const button = code === 'Space' ? save : code === 'KeyN' ? next : null;
+        if (!button || button.disabled || button.hidden) return false;
+        button.click();
+        return true;
+    };
+    document.addEventListener('keydown', event => {
+        if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+                event.target.closest?.('input, textarea, select, [contenteditable]')) return;
+        if (activate(event.code)) event.preventDefault();
+    });
+    window.addEventListener('message', event => {
+        if (window.parent !== window && event.source === window.parent &&
+                event.data?.type === 'calibration-capture-shortcut') activate(event.data.code);
+    });
 }

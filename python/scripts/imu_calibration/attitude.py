@@ -76,6 +76,11 @@ class ImuState:
                         "source": source, "matrix": r.tolist(), "timestamp_ms": timestamp,
                         "reference_revision": self.reference_revision,
                         "angular_velocity_deg_s": packet.get("angular_velocity_deg_s"),
+                        "acceleration_g": packet.get("acceleration_g"),
+                        "quaternion_wxyz": self.samples[source]["quaternion_wxyz"],
+                        "host_monotonic_s": now - lag / 1000,
+                        "rion_euler_deg": packet.get("rion_euler_deg"),
+                        "raw_frame_hex": packet.get("raw_frame_hex"),
                     }))
                 if source == "rion_imu406":
                     for key in ("acceleration_g", "angular_velocity_deg_s"):
@@ -202,6 +207,11 @@ class ImuState:
     def selected_source(self):
         with self.lock:
             return self.source
+
+    def samples_between(self, start, stop, source):
+        with self.lock:
+            return [sample for stamp, sample in self.history
+                    if start <= stamp <= stop and sample["source"] == source]
 
     def apply_mount(self, result):
         with self.lock:

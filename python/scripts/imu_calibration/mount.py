@@ -1,5 +1,6 @@
 """Multi-pose rotation calibration for an IMU rigidly mounted to a target."""
 
+import json
 import math
 import time
 from collections import deque
@@ -21,6 +22,76 @@ MAX_TIP_ERROR_MM = 0.5
 def angular_statistics(errors):
     return {"rms": float(np.sqrt(np.mean(errors**2))), "max": float(np.max(errors)),
             "individual": errors.tolist()}
+
+
+def fit_gravity(rows):
+    vision = np.asarray([row["camera_from_marker"] for row in rows])
+    imu_up = np.asarray([row["imu_up"] for row in rows])
+    linear = np.stack([np.kron(v, u) for v, u in zip(vision, imu_up)])
+    _, _, basis = np.linalg.svd((linear - linear.mean(axis=0)).reshape(-1, 9), full_matrices=False)
+    seed = basis[-1].reshape(3, 3)
+    if np.linalg.det(seed) < 0:
+        seed = -seed
+    left, _, right = np.linalg.svd(seed)
+    rotation = Rotation.from_matrix(left @ right)
+    up = np.einsum("nij,nj->ni", vision, rotation.apply(imu_up)).mean(axis=0)
+    up /= max(np.linalg.norm(up), 1e-12)
+
+    def residual(parameters):
+        mount = Rotation.from_rotvec(parameters[:3])
+        direction = parameters[3:]
+        norm = np.linalg.norm(direction)
+        delta = np.einsum("nij,nj->ni", vision, mount.apply(imu_up)) - direction / max(norm, 1e-12)
+        # Soft-L1 on the norm of each pose residual, with equal weight per pose.
+        scale = math.radians(0.5)
+        weight = np.sqrt(2 / (1 + np.sqrt(1 + np.sum(delta**2, axis=1) / scale**2)))
+        return np.r_[(delta * weight[:, None]).ravel(), norm - 1]
+
+    result = least_squares(residual, np.r_[rotation.as_rotvec(), up], max_nfev=150)
+    if not result.success:
+        raise ValueError("重力方向安装标定未收敛。")
+    rotation = Rotation.from_rotvec(result.x[:3])
+    up = result.x[3:] / np.linalg.norm(result.x[3:])
+    rotations = vision @ rotation.as_matrix()
+    projected = (np.eye(3) - np.outer(up, up)) @ (rotations[1:] - rotations[0])
+    singular = np.linalg.svd(projected.reshape(-1, 3), compute_uv=False)
+    if singular[-1] < max(0.05 * singular[0], 1e-6):
+        raise ValueError("重力方向约束退化，请补采不同轴向的倾斜姿态。")
+    return rotation, up, singular
+
+
+def solve_gravity(samples):
+    train = [row for row in samples if row["split"] == "train"]
+    validation = [row for row in samples if row["split"] == "validation"]
+    if len(train) < MIN_TRAIN or len(validation) < MIN_VALIDATION:
+        raise ValueError(f"至少需要 {MIN_TRAIN} 个训练姿态和 {MIN_VALIDATION} 个独立验证姿态。")
+    mount, up, singular = fit_gravity(train)
+
+    def score(rows):
+        predicted = np.einsum("nij,nj->ni", [row["camera_from_marker"] for row in rows],
+                              mount.apply([row["imu_up"] for row in rows]))
+        errors = np.rad2deg(np.arctan2(np.linalg.norm(np.cross(predicted, up), axis=1), predicted @ up))
+        return {"gravity_error_deg": angular_statistics(errors)}
+
+    influence = []
+    for index, row in enumerate(train):
+        try:
+            reduced, _, _ = fit_gravity(train[:index] + train[index + 1:])
+            change = math.degrees((mount.inv() * reduced).magnitude())
+            influence.append({"pose": row["pose"], "mount_change_deg": change})
+        except ValueError as error:
+            influence.append({"pose": row["pose"], "error": str(error)})
+    testing = score(validation)
+    errors = testing["gravity_error_deg"]
+    stable = all(row.get("mount_change_deg", math.inf) <= MAX_ERROR_DEG for row in influence)
+    return {
+        "method": "static_accelerometer_gravity",
+        "passed": stable and errors["rms"] <= MAX_RMS_DEG and errors["max"] <= MAX_ERROR_DEG,
+        "marker_from_imu": mount.as_matrix().tolist(), "camera_up": up.tolist(),
+        "training": score(train), "validation": testing, "leave_one_pose_out": influence,
+        "observability_singular_values": singular.tolist(), "influence_passed": stable,
+        "limits_deg": {"rms": MAX_RMS_DEG, "max": MAX_ERROR_DEG, "single_pose_influence": MAX_ERROR_DEG},
+    }
 
 
 def solve_mount(samples, tip_offset=None):
@@ -95,13 +166,17 @@ def solve_mount(samples, tip_offset=None):
 
 
 class MountSession:
-    def __init__(self, geometry_sha256, tip_offset):
+    def __init__(self, geometry_sha256, tip_offset, geometry=None, report_path=None):
         self.lock = Lock()
         self.recent = deque(maxlen=180)
         self.samples = []
         self.result = None
         self.geometry_sha256 = geometry_sha256
         self.tip_offset = tip_offset
+        self.geometry = geometry
+        self.report_path = report_path
+        self.attempts = []
+        self.phase = "train"
 
     def observe(self, captured, visual, imu):
         # A rejected frame interrupts the stationary window.
@@ -117,80 +192,165 @@ class MountSession:
             training = sum(s["split"] == "train" for s in self.samples)
             return {"training": training, "validation": len(self.samples) - training,
                     "min_training": MIN_TRAIN, "min_validation": MIN_VALIDATION,
-                    "tip_available": self.tip_offset is not None,
+                    "tip_available": self.tip_offset is not None, "phase": self.phase,
+                    "report_path": str(self.report_path) if self.report_path else None,
                     "result": ({key: self.result[key] for key in (
-                        "passed", "angle_passed", "tip_passed", "validation", "single_pose_validation",
-                        "limits_deg", "tip_rotation_bound_limits_mm")}
+                        "method", "passed", "validation", "single_pose_validation", "limits_deg",
+                        "tip_rotation_bound_limits_mm", "leave_one_pose_out", "influence_passed")
+                        if key in self.result}
                                if self.result is not None else None)}
+
+    def _report(self):
+        return {"schema_version": 2, "geometry_sha256": self.geometry_sha256,
+                "geometry": self.geometry, "tip_offset_mm": self.tip_offset,
+                "samples": list(self.samples), "attempts": list(self.attempts), "phase": self.phase,
+                "calibration": self.result}
 
     def export(self):
         with self.lock:
-            return {"schema_version": 1, "geometry_sha256": self.geometry_sha256,
-                    "tip_offset_mm": self.tip_offset, "samples": list(self.samples),
-                    "calibration": self.result}
+            return self._report()
+
+    def _save(self):
+        if self.report_path is not None:
+            self.report_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.report_path.with_suffix(".tmp").open("w", encoding="utf-8") as output:
+                json.dump(self._report(), output, ensure_ascii=False, allow_nan=False)
+            self.report_path.with_suffix(".tmp").replace(self.report_path)
 
     def reset(self):
         with self.lock:
             self.recent.clear()
             self.samples.clear()
             self.result = None
+            self.attempts.clear()
+            self.phase = "train"
+            if self.report_path is not None and self.report_path.exists():
+                self.report_path = self.report_path.with_name(f"imu_mount_{time.time_ns()}.json")
 
-    def capture(self, split, source, camera_epoch):
-        if split not in ("train", "validation"):
-            raise ValueError("请选择训练或验证姿态。")
+    def next_group(self):
+        with self.lock:
+            if self.phase != "train":
+                raise ValueError("已在验证组。")
+            if sum(row["split"] == "train" for row in self.samples) < MIN_TRAIN:
+                raise ValueError(f"训练组至少需要 {MIN_TRAIN} 个姿态。")
+            self.phase = "validation"
+            self.recent.clear()
+            self._save()
+
+    def capture(self, split, source, camera_epoch, imu_history, save_frame=None):
         now = time.monotonic()
         with self.lock:
+            if split is not None and split != self.phase:
+                raise ValueError("采样组已改变，请刷新状态后重试。")
+            split = self.phase
             if len(self.samples) >= 150:
                 raise ValueError("本次已采集 150 个姿态，请求解或重新开始。")
             if self.samples and self.samples[0]["source"] != source:
                 raise ValueError("IMU 数据源已改变，请重新开始。")
             if self.samples and self.samples[0]["camera_epoch"] != camera_epoch:
                 raise ValueError("相机已重新连接，请清空采样后重新开始。")
-            window = []
-            for captured, visual, imu in reversed(self.recent):
-                if (now - captured > 1.25 or visual is None or visual["camera_epoch"] != camera_epoch
-                        or imu is None or imu["source"] != source):
-                    break
-                window.append((captured, visual, imu))
-            window.reverse()
-            if (len(window) < 4 or now - window[-1][0] > 0.4 or window[-1][0] - window[0][0] < 0.35
-                    or len({i["timestamp_ms"] for _, _, i in window}) < 3):
-                raise ValueError("请停稳靶标，让至少两个非共面码和 IMU 数据稳定可见后重试。")
-            revisions = {i["reference_revision"] for _, _, i in window}
-            if len(revisions) != 1 or (self.samples and self.samples[0]["reference_revision"] not in revisions):
-                raise ValueError("IMU 姿态参考系已改变，请重新开始。")
-            visual = Rotation.from_rotvec([v["rotation_rodrigues"] for _, v, _ in window])
-            imu = Rotation.from_matrix([i["matrix"] for _, _, i in window])
-            positions = np.asarray([v["translation_mm"] for _, v, _ in window])
-            means = visual.mean(), imu.mean()
-            angular_rates = [i["angular_velocity_deg_s"] for _, _, i in window
-                             if i["angular_velocity_deg_s"] is not None]
-            if (any(np.max((mean.inv() * rotations).magnitude()) > math.radians(0.8)
-                    for mean, rotations in zip(means, (visual, imu)))
-                    or np.max(np.linalg.norm(positions - positions.mean(axis=0), axis=1)) > 1.5
-                    or (angular_rates and np.max(np.linalg.norm(angular_rates, axis=1)) > 2.0)):
-                raise ValueError("姿态还在变化，请停稳后再采样。")
-            for previous in self.samples:
-                if (Rotation.from_matrix(previous["camera_from_marker"]).inv() * means[0]).magnitude() < math.radians(8):
-                    raise ValueError("与已采样的姿态太接近，请转动至少 8° 后停稳。")
-            self.samples.append({
-                "split": split, "source": source, "camera_from_marker": means[0].as_matrix().tolist(),
-                "world_from_imu": means[1].as_matrix().tolist(), "translation_mm": positions.mean(axis=0).tolist(),
-                "frames": len(window), "window_ms": (window[-1][0] - window[0][0]) * 1000,
-                "max_host_pair_gap_ms": max(i["host_time_difference_ms"] for _, _, i in window),
-                "max_fit_rmse_px": max(v["fit_rmse_px"] for _, v, _ in window),
-                "visible_ids": sorted({mid for _, v, _ in window for mid in v["visible_ids"]}),
-                "reference_revision": next(iter(revisions)),
-                "camera_epoch": camera_epoch,
-            })
-            self.result = None
+            records = [{"capture_monotonic_s": t, "vision": v, "imu": i, "rejection": None}
+                       for t, v, i in self.recent if 0 <= now - t <= 1.25]
+            attempt = {"pose": len(self.attempts) + 1, "split": split, "source": source,
+                       "requested_wall_time_ns": time.time_ns(), "frames": records,
+                       "imu_packets": imu_history(now - 1.25, now, source)}
+            self.attempts.append(attempt)
+            try:
+                self._capture_pose(records, attempt, source, camera_epoch, now)
+            except ValueError as error:
+                attempt["error"] = str(error)
+                raise
+            finally:
+                if save_frame is not None and self.report_path is not None:
+                    try:
+                        attempt["raw_frame"] = save_frame(records, self.report_path, attempt["pose"])
+                    except (OSError, ValueError) as error:
+                        attempt["raw_frame_error"] = str(error)
+                self._save()
+
+    def _capture_pose(self, records, attempt, source, camera_epoch, requested):
+        gravity = source == "rion_imu406"
+        revision = self.samples[0]["reference_revision"] if self.samples else None
+        candidates = []
+        for row in records:
+            v, i = row["vision"], row["imu"]
+            if v is None or v["camera_epoch"] != camera_epoch or v["quality_rejection"]:
+                row["rejection"] = (v or {}).get("quality_rejection") or "camera_epoch"
+            elif i is None or i["source"] != source:
+                row["rejection"] = "imu_pair_unavailable"
+            elif revision is not None and i["reference_revision"] != revision:
+                row["rejection"] = "imu_reference_changed"
+            elif i["angular_velocity_deg_s"] is not None and np.linalg.norm(i["angular_velocity_deg_s"]) > 2:
+                row["rejection"] = "gyro_motion"
+            elif gravity and (i["acceleration_g"] is None
+                              or not 0.85 <= np.linalg.norm(i["acceleration_g"]) <= 1.15):
+                row["rejection"] = "acceleration_outside_static_range"
+            else:
+                candidates.append(row)
+        if len(candidates) < 4:
+            raise ValueError("有效配对帧不足。请停稳并让至少两个非共面码持续可见。")
+        v = [row["vision"] for row in candidates]
+        i = [row["imu"] for row in candidates]
+        rotations = Rotation.from_rotvec([item["rotation_rodrigues"] for item in v])
+        positions = np.asarray([item["translation_mm"] for item in v])
+        imu = Rotation.from_matrix([item["matrix"] for item in i])
+        # Select the frame supported by the largest set of neighbors.
+        matrix = rotations.as_matrix().reshape(-1, 9)
+        dots = matrix @ matrix.T
+        close = (dots >= 1 + 2 * math.cos(math.radians(0.8)))
+        close &= np.linalg.norm(positions[:, None] - positions[None, :], axis=2) <= 1.5
+        if gravity:
+            acceleration = np.asarray([item["acceleration_g"] for item in i])
+            directions = acceleration / np.linalg.norm(acceleration, axis=1, keepdims=True)
+            close &= directions @ directions.T >= math.cos(math.radians(0.8))
+        else:
+            matrix = imu.as_matrix().reshape(-1, 9)
+            close &= matrix @ matrix.T >= 1 + 2 * math.cos(math.radians(0.8))
+        close &= np.equal.outer([item["reference_revision"] for item in i],
+                                [item["reference_revision"] for item in i])
+        keep = close[np.argmax(close.sum(axis=1))]
+        for row, kept in zip(candidates, keep):
+            if not kept:
+                row["rejection"] = "outside_stationary_consensus"
+        window = [row for row, kept in zip(candidates, keep) if kept]
+        span = window[-1]["capture_monotonic_s"] - window[0]["capture_monotonic_s"]
+        if (len(window) < max(4, math.ceil(0.6 * len(records))) or span < 0.35
+                or requested - window[-1]["capture_monotonic_s"] > 0.4
+                or len({row["imu"]["timestamp_ms"] for row in window}) < 3):
+            raise ValueError("稳定帧比例或时长不足，请停稳后重采。")
+        vision_mean = rotations[keep].mean()
+        for previous in self.samples:
+            if (Rotation.from_matrix(previous["camera_from_marker"]).inv() * vision_mean).magnitude() < math.radians(8):
+                raise ValueError("与已采样的姿态太接近，请转动至少 8° 后停稳。")
+        imu_up = None
+        if gravity:
+            # Count each paired IMU sample once, even when multiple frames share it.
+            acceleration = {row["imu"]["timestamp_ms"]: row["imu"]["acceleration_g"] for row in window}
+            mean = np.mean(list(acceleration.values()), axis=0)
+            imu_up = (mean / np.linalg.norm(mean)).tolist()
+        self.samples.append({
+            "pose": attempt["pose"], "split": attempt["split"], "source": source,
+            "camera_from_marker": vision_mean.as_matrix().tolist(),
+            "world_from_imu": imu[keep].mean().as_matrix().tolist(),
+            "imu_up": imu_up, "translation_mm": positions[keep].mean(axis=0).tolist(),
+            "frames": len(window), "window_ms": span * 1000,
+            "max_host_pair_gap_ms": max(row["imu"]["host_time_difference_ms"] for row in window),
+            "max_fit_rmse_px": max(row["vision"]["fit_rmse_px"] for row in window),
+            "visible_ids": sorted({mid for row in window for mid in row["vision"]["visible_ids"]}),
+            "reference_revision": window[0]["imu"]["reference_revision"],
+            "camera_epoch": camera_epoch,
+        })
+        attempt["accepted"] = True
+        self.result = None
 
     def solve(self, camera_epoch):
         with self.lock:
             if self.samples and self.samples[0]["camera_epoch"] != camera_epoch:
                 raise ValueError("相机已重新连接，请清空采样后重新开始。")
-            result = solve_mount(self.samples, self.tip_offset)
-            self.result = dict(result, schema_version=1, geometry_sha256=self.geometry_sha256,
+            gravity = self.samples and self.samples[0]["source"] == "rion_imu406"
+            result = solve_gravity(self.samples) if gravity else solve_mount(self.samples, self.tip_offset)
+            self.result = dict(result, schema_version=2, geometry_sha256=self.geometry_sha256,
                                source=self.samples[0]["source"], tip_offset_mm=self.tip_offset,
                                reference_revision=self.samples[0]["reference_revision"])
+            self._save()
             return self.result

@@ -32,7 +32,7 @@ input, select { width: 100%; padding: 9px 11px; border: 1px solid #3a4a5c; borde
 dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 14px; margin: 12px 0 0; }
 dd { margin: 0; overflow-wrap: anywhere; } dt { color: #a7b6c9; }
 iframe { width: 100%; height: 74vh; background: #15212c; border: 1px solid #293544; border-radius: 12px; }
-main:has(#workspace:not([hidden])) .task-config { display: none; }
+main:has(#workspace:not([hidden])) :is(.task-config, .task-log) { display: none; }
 pre { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #101721; padding: 12px; margin: 10px 0 0; border-radius: 8px; }
 @media (max-width: 700px) {
     .shell { grid-template-columns: 1fr; }
@@ -76,7 +76,7 @@ pre { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: a
             </dl>
         </section>
         <iframe id="workspace" title="当前采集或预览" hidden></iframe>
-        <section class="card" aria-labelledby="logTitle">
+        <section class="card task-log" aria-labelledby="logTitle">
             <h3 id="logTitle">任务日志</h3>
             <pre id="logs" tabindex="0">等待开始任务。</pre>
         </section>
@@ -84,6 +84,15 @@ pre { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: a
 </div>
 <script>
 const byId = id => document.getElementById(id);
+document.addEventListener('keydown', event => {
+    const workspace = byId('workspace');
+    if (workspace.hidden || !workspace.src || !['Space', 'KeyN'].includes(event.code) ||
+            event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+            event.target.closest?.('input, textarea, select, button, a, [contenteditable]')) return;
+    workspace.contentWindow?.postMessage({type: 'calibration-capture-shortcut', code: event.code},
+        new URL(workspace.src).origin);
+    event.preventDefault();
+});
 const nav = [...document.querySelectorAll('[data-mode]')];
 const inputs = {
     preset: ['任务配置 JSON', 'configs/…'],

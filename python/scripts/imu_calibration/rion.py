@@ -64,6 +64,8 @@ class FrameDecoder:
                 "type": "attitude", "source": SOURCE, "valid": True,
                 "host_timestamp_ms": time.monotonic_ns() // 1_000_000,
                 "quaternion_wxyz": attitude_quaternion(values[:3]),
+                "rion_euler_deg": values[:3],
+                "raw_frame_hex": frame.hex(),
                 "acceleration_g": values[3:6], "angular_velocity_deg_s": values[6:],
             }
 
