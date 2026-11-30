@@ -9,6 +9,25 @@ from .checkerboard import black_border_corners
 from .marker_io import create_detector, detect_gray, detection_gray, load_camera
 
 
+DIRECT_DICTIONARIES = ("DICT_APRILTAG_36h11", "DICT_ARUCO_ORIGINAL") + tuple(
+    f"DICT_{bits}X{bits}_{size}" for bits in range(4, 8) for size in (50, 100, 250, 1000)
+)
+
+
+class LiveMarkerDetection:
+    def __init__(self, dictionary):
+        self.detector = create_detector(dictionary)
+
+    def overlay(self, image, preview, _adapter):
+        corners, ids, _ = self.detector.detectMarkers(detection_gray(image))
+        display = cv2.cvtColor(preview, cv2.COLOR_GRAY2BGR) if preview.ndim == 2 else preview.copy()
+        if ids is not None:
+            scale = np.asarray(preview.shape[1::-1]) / np.asarray(image.shape[1::-1])
+            scaled = [(corner * scale).astype(np.float32) for corner in corners]
+            cv2.aruco.drawDetectedMarkers(display, scaled, ids)
+        return display
+
+
 def tracking_corners(image, detector, target_ids):
     gray = detection_gray(image)
     decoded, duplicates = detect_gray(gray, detector)

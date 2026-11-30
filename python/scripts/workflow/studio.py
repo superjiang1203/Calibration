@@ -262,7 +262,7 @@ class Studio:
 
     def start(self, mode, *, command=None, session=None, calibration_dir=None,
               preset=None, geometry=None, intrinsics=None, frame=None, camera=None,
-              camera_intrinsics=None, factory_output=None, imu_source=None, imu_port=None):
+              camera_intrinsics=None, factory_output=None, imu_source=None, imu_port=None, marker_dictionary=None):
         with self.lock:
             if self.closing:
                 raise ValueError("工作台正在退出。")
@@ -284,6 +284,11 @@ class Studio:
             if bool(calibration_dir) != (command == "verify"):
                 raise ValueError("复核需要指定标定结果目录")
             tracking = mode in PREVIEW_PROFILES and command == "capture"
+            if marker_dictionary is not None and (
+                not isinstance(marker_dictionary, str) or not marker_dictionary.startswith("DICT_")
+                or not tracking or geometry or intrinsics
+            ):
+                raise ValueError("直接识别只在相机预览中使用，并需要选择码字典。")
             if ((mode not in ("imu", "pivot") and not tracking and (geometry or intrinsics))
                     or (mode == "imu" and preset) or (mode == "pivot" and intrinsics)):
                 raise ValueError("参数与当前模式不匹配")
@@ -353,6 +358,8 @@ class Studio:
                 entry = "python.scripts.calibrate"
                 profile = PREVIEW_PROFILES["vcamera"] if mode == "intrinsics" else self.config.get(mode, PREVIEW_PROFILES[mode])
                 arguments = ["capture", "--config", preset or profile, *location]
+                if marker_dictionary:
+                    arguments.extend(("--marker-dictionary", marker_dictionary))
                 if geometry:
                     arguments.extend(("--tracking-geometry", geometry))
                     if intrinsics:
@@ -567,7 +574,7 @@ def main(argv=None):
                     options = json.loads(self.rfile.read(size)) if size else {}
                     if not isinstance(options, dict) or options.keys() - {
                         "command", "session", "calibration_dir", "preset", "geometry", "intrinsics", "frame",
-                        "camera", "camera_intrinsics", "factory_output", "imu_source", "imu_port",
+                        "camera", "camera_intrinsics", "factory_output", "imu_source", "imu_port", "marker_dictionary",
                     }:
                         raise ValueError("任务参数无效")
                     studio.start(self.path.removeprefix("/start/"), **options)

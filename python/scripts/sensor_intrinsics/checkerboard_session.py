@@ -132,7 +132,11 @@ def _capture_session(config, session_path, view):
                             tracking_error = None
                             tracking_ms = (time.monotonic() - tracking_started) * 1000
                         except (ValueError, KeyError, RuntimeError, cv2.error) as error:
-                            preview = tracking.with_hud(preview, ["Marker tracking unavailable; see camera log"])
+                            if hasattr(tracking, "with_hud"):
+                                preview = tracking.with_hud(preview, ["Marker tracking unavailable; see camera log"])
+                            else:
+                                cv2.putText(preview, "Marker overlay unavailable; see camera log", (10, 25),
+                                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
                             if str(error) != tracking_error:
                                 tracking_error = str(error)
                                 view.log(f'Marker 追踪无法叠加：{error}')

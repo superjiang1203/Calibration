@@ -17,6 +17,8 @@ python python/scripts/calibrate.py studio --ssh camera-lab
 
 双目任务按配置顺序左右显示两路相机，缺帧时在对应位置提示。将鼠标放在画面上滚动，或点该画面上方的「＋」「－」，即可单独缩放。放大后可拖动查看局部，「适应画面」恢复初始比例。IMU 的实时图和角点调试图同样左右显示，坐标选项和日志可在画面下方展开。
 
+Galaxy 灰度和 Vcamera RGB 页签可在打开预览前选择「Marker 识别」。选择「直接识别」并指定 AprilTag 36h11 或打印时的 ArUco 字典，画面显示检测框和 ID，无需几何或内参 YAML。「几何识别」继续支持通过标定 YAML 显示靶标姿态和已标定的末端。
+
 使用结束后点右上角「退出工作台」。确认后，Studio 会停止当前任务、释放相机和 SSH 连接，并尝试关闭该页签。若浏览器限制自动关闭，页面会显示工作台已退出。也可以在启动终端按 `Ctrl+C` 退出。
 
 相机连接中或已连接时，左侧页签会变灰。断开当前任务的全部相机后可切换页签，已保存的采集记录会保留。调整曝光或增益时，界面会等待设备回读并显示实际值，期间暂停其他相机操作。
@@ -28,11 +30,13 @@ python python/scripts/calibrate.py studio --ssh camera-lab
 | 双目外参 | 按任务配置分别连接两台相机。一台失败时另一台仍可预览，连接和取帧错误显示在相机日志。两路都取得有效帧后才允许保存双目配对。 |
 | Marker 几何标定 | 在页面分组采集，覆盖完成后运行矩形 BA。也可以续采、标定已有会话或单独检查角点。 |
 | 竖轴定位 | 填写执行主机上已标定的 Marker 几何 YAML，可只采集、采集并求解，或用已有会话求解。 |
-| IMU 预览 | 填写本机几何 YAML，查看视觉和 IMU 姿态。用 Galaxy 时填写内参 YAML，用 Vcamera 时由 SDK 读取内参。完成后点「关闭 IMU 预览」。 |
+| IMU 预览 | 加载几何 YAML、查看视觉与 IMU 姿态并采样标定 IMU 的安装旋转。加载含已验收竖轴定位结果的 YAML 时，还可对比末端投影。 |
 
 Marker、竖轴定位和 IMU 页可以选择 Galaxy 或 Vcamera。选 Vcamera 时，连接设备后由 SDK 读取当前采集模式的出厂内参，页面无需填写内参路径。Marker 和竖轴会将内参写入会话的 `camera_params.yml`，供续采或离线求解。选 Galaxy 时使用对应设备和分辨率的标定 YAML。SSH 模式下 Marker 和竖轴的 Galaxy 内参路径以远端工程为准。IMU 预览支持本机 YAML 路径，也支持以 `/data2/…` 开头的远端 Linux 绝对路径。
 
-使用瑞芬 IMU406 时，在 IMU 预览选择「瑞芬 IMU406」，填写 **运行 Studio 的主机**上的串口，例如 Windows 的 `COM5` 或 Linux 的 `/dev/ttyUSB0`。只有一个 USB 串口时可保留 `auto`。通过 SSH 使用远端相机时，IMU 仍接在启动 Studio 的主机上。串口默认使用 RION 68 协议、115200 波特、8N1、设备地址 0，可在 `configs/studio.json` 的 `imu.rion` 中调整。页面显示姿态、三轴加速度和三轴角速度。模块的 TTL 接口为 3.3 V，接电脑时使用配套 USB 转接器或兼容的 3.3 V USB–TTL 转接器。
+使用瑞芬 IMU406 时，在 IMU 预览选择「瑞芬 IMU406」，填写 **相机执行主机**上的串口。用 `--local` 时由本机读取，例如 Windows 的 `COM5` 或 Linux 的 `/dev/ttyUSB0`。用 `--ssh camera-lab` 时由远端 Linux 读取，填写 `/dev/ttyUSB0` 或稳定的 `/dev/serial/by-id/…`。执行主机上只有一个 USB 串口时可保留 `auto`。串口默认使用 RION 68 协议、115200 波特、8N1、设备地址 0，可在 `configs/studio.json` 的 `imu.rion` 中调整。页面显示姿态、三轴加速度和三轴角速度。使用 ICM42670 / JY931 的 SSH 预览时，在 SSH 配置中用 `imu_bridge` 指定远端 Linux 桥接程序的绝对路径。
+
+在 IMU 预览连接相机后，固定相机，改变靶标的俯仰和滚转，尽量让两个不同平面的码同时可见。每次停稳后记录一个姿态，至少采 8 个训练姿态和 4 个独立验证姿态。求解后页面对比多姿态标定和单姿态对齐的角度误差，报告可下载。采样条件、外参定义和末端差异的含义见 [IMU 预览与安装旋转标定](python/scripts/imu_calibration/README.md)。
 
 Galaxy 和 Vcamera 配对时，程序在同一采集轮次读取两路图像。采集时保持棋盘和相机静止，两路的曝光时刻由各自设备决定。
 

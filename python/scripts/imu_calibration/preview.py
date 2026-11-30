@@ -12,6 +12,7 @@ import math
 import os
 import signal
 import socket
+import sys
 import threading
 import time
 from collections import deque
@@ -32,6 +33,8 @@ from ..sensor_capture.galaxy_controls import (
     camera_settings,
 )
 from .attitude import ImuState, project_imu_axes
+from .mount import MountSession
+from .relay import forward
 
 
 def detect(gray, detector, ids, maximum=1600):
@@ -229,7 +232,7 @@ def overlay(
                     canvas, xy(b), (0, 0, 255), cv2.MARKER_CROSS, 7, 1, cv2.LINE_AA
                 )
                 cv2.line(canvas, xy(a), xy(b), (0, 255, 255), 1, cv2.LINE_AA)
-        # Draw all geometry in the zoom view later; axes are at ID84 center.
+        # Draw all geometry in the zoom view later; axes are at the geometry origin.
         cv2.drawFrameAxes(
             canvas, k * factor + np.diag([0.0, 0.0, 1.0 - factor]), d, r, t, 20.0, 2
         )
@@ -373,6 +376,19 @@ PAGE = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
 IMAGE_ZOOM = (Path(__file__).resolve().parents[1] / "sensor_capture/image_zoom.js").read_bytes()
 
 
+def mount_pose_usable(state, points):
+    fitting_ids = [mid for mid in state["visible_ids"] if mid != state["held_out_id"]]
+    errors = state["per_marker_rmse_px"]
+    held_error = state["heldout_rmse_px"]
+    if (not state["pose_found"] or len(fitting_ids) < 2
+            or any(not errors[mid] <= 2.0 for mid in fitting_ids)
+            or (held_error is not None and not held_error <= 3.0)):
+        return False
+    corners = np.concatenate([points[mid] for mid in fitting_ids])
+    singular = np.linalg.svd(corners - corners.mean(axis=0), compute_uv=False)
+    return bool(singular[-1] / np.sqrt(len(corners)) >= 0.5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--geometry", required=True)
@@ -380,6 +396,10 @@ def main():
     parser.add_argument("--serial", default="MAF26040019")
     parser.add_argument("--camera", choices=("galaxy", "vcamera"), default="galaxy")
     parser.add_argument("--imu-source", choices=("icm42670", "rion_imu406"), default="icm42670")
+    parser.add_argument("--imu-port")
+    parser.add_argument("--imu-baud", type=int, default=115200)
+    parser.add_argument("--imu-address", type=int, default=0)
+    parser.add_argument("--imu-bridge")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8788)
     parser.add_argument("--exposure-us", type=float, default=None)
@@ -391,7 +411,17 @@ def main():
     )
     args = parser.parse_args()
     cv2.setNumThreads(2)
-    geometry = yaml.safe_load(Path(args.geometry).read_text(encoding="utf-8"))
+    geometry_bytes = Path(args.geometry).read_bytes()
+    geometry = yaml.safe_load(geometry_bytes.decode("utf-8"))
+    calibration_sha = hashlib.sha256(geometry_bytes).hexdigest()
+    tip_offset = None
+    if geometry.get("tip_offset_source") == "fixed_sphere_center_multi_pose_pivot":
+        tip = np.asarray(geometry.get("tip_offset"), dtype=float)
+        if tip.shape == (3,) and np.isfinite(tip).all():
+            tip_offset = tip.tolist()
+    mount = MountSession(calibration_sha, tip_offset)
+    mount_commands = ("/imu/mount/sample", "/imu/mount/solve", "/imu/mount/reset")
+    mount_actions = threading.Lock()
     points = {
         int(mid): np.array(q, np.float64)
         for mid, q in geometry["marker_positions"].items()
@@ -424,6 +454,7 @@ def main():
         "zoom": None,
         "frame": None,
         "capture_sequence": 0,
+        "camera_epoch": 0,
         "camera_open": False,
         "camera_busy": False,
     }
@@ -478,8 +509,6 @@ def main():
 
     if args.start_paused:
         publish_paused()
-    calibration_sha = hashlib.sha256(Path(args.geometry).read_bytes()).hexdigest()
-
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -512,6 +541,12 @@ def main():
                             and visual_age < 0.3
                             else None
                         )
+                        anchor = sample["visual_anchor"]
+                        if anchor is not None and tip_offset is not None and sample["display_mode"] == "mount_calibration":
+                            anchor["tip_offset_mm"] = tip_offset
+                            anchor["camera_from_marker"] = cv2.Rodrigues(
+                                np.asarray(visual["rotation_rodrigues"])
+                            )[0].tolist()
                         key = (
                             sample["received_samples"],
                             sample["display_mode"],
@@ -529,7 +564,7 @@ def main():
                             previous = key
                             last_send = now
                         stop.wait(0.005)
-                except (BrokenPipeError, ConnectionResetError):
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass
                 return
             if self.path == "/":
@@ -545,6 +580,14 @@ def main():
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(IMAGE_ZOOM)
+                return
+            if self.path == "/imu/mount/report":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="imu_mount_calibration.json"')
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(json.dumps(mount.export(), indent=2).encode("utf-8"))
                 return
             if self.path == "/status":
                 with lock:
@@ -566,6 +609,7 @@ def main():
                 if args.camera == "galaxy":
                     state["serial"] = args.serial
                 state["imu"] = imu_state.snapshot()
+                state["imu_mount"] = mount.status()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Cache-Control", "no-store")
@@ -613,15 +657,45 @@ def main():
                         + b"\r\n"
                     )
                     self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
 
         def do_POST(self):
-            if self.path in ("/start", "/stop", "/imu/reset", "/imu/align") and setting_pending.is_set():
+            if self.path in ("/start", "/stop", "/imu/reset", "/imu/align", *mount_commands) and setting_pending.is_set():
                 self.send_response(409)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": "正在等待相机参数回读"}).encode())
+                return
+            if self.path in mount_commands:
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 <= length <= 4096:
+                        raise ValueError("请求体超出允许大小")
+                    packet = json.loads(self.rfile.read(length) or b"{}")
+                    with mount_actions:
+                        if self.path == "/imu/mount/reset":
+                            mount.reset()
+                            imu_state.reset()
+                        else:
+                            with lock:
+                                if not active.is_set() or not shared["camera_open"]:
+                                    raise ValueError("请先连接相机")
+                                camera_epoch = shared["camera_epoch"]
+                            if self.path == "/imu/mount/sample":
+                                mount.capture(packet["split"], imu_state.selected_source(), camera_epoch)
+                                imu_state.reset()
+                            else:
+                                result = mount.solve(camera_epoch)
+                                if result["passed"]:
+                                    imu_state.apply_mount(result)
+                    status, response = 200, mount.status()
+                except (ValueError, KeyError, TypeError) as error:
+                    status, response = 400, {"error": str(error)}
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(json.dumps(response).encode("utf-8"))
                 return
             if self.path == "/camera/settings":
                 result = Future()
@@ -724,11 +798,14 @@ def main():
                         active.set()
                 camera_log("收到连接相机请求")
             else:
-                with lock:
-                    active.clear()
-                    shared["frame"] = None
-                    shared["state"] = {"state": "pausing", "pose_found": False}
-                    busy = shared["camera_busy"]
+                with mount_actions:
+                    with lock:
+                        active.clear()
+                        shared["frame"] = None
+                        shared["state"] = {"state": "pausing", "pose_found": False}
+                        busy = shared["camera_busy"]
+                    mount.clear_window()
+                    imu_state.reset()
                 if not busy:
                     publish_paused()
                 camera_log("收到断开相机请求")
@@ -753,6 +830,21 @@ def main():
 
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
+    imu_worker = None
+    imu_stopping = threading.Event()
+    producer = None
+    if args.imu_port:
+        producer = [sys.executable, "-u", "-m", "python.scripts.imu_calibration.rion",
+                    "--port", args.imu_port, "--baud", str(args.imu_baud),
+                    "--address", str(args.imu_address)]
+    elif args.imu_bridge:
+        producer = [args.imu_bridge]
+    if producer:
+        imu_worker = threading.Thread(
+            target=forward, args=(producer, f"http://127.0.0.1:{server.server_port}", imu_stopping),
+            daemon=True,
+        )
+        imu_worker.start()
 
     def capture():
         camera = None
@@ -869,6 +961,7 @@ def main():
                 settings = read_settings()
                 with lock:
                     shared.update(camera_open=True, camera_settings=settings)
+                    shared["camera_epoch"] += 1
                 next_stage("等待首帧")
                 while not stop.is_set() and active.is_set():
                     try:
@@ -937,6 +1030,9 @@ def main():
                         _, _, result = settings_requests.get_nowait()
                         if result.set_running_or_notify_cancel():
                             result.set_exception(ValueError("Camera disconnected"))
+                with mount_actions:
+                    mount.clear_window()
+                    imu_state.reset()
                 camera_log("相机采集已停止")
                 if not active.is_set() and not stop.is_set():
                     publish_paused()
@@ -954,6 +1050,7 @@ def main():
             with lock:
                 frame = shared["frame"]
                 sequence = shared["capture_sequence"]
+                camera_epoch = shared["camera_epoch"]
             if frame is None:
                 frame_times.clear()
                 stop.wait(0.015)
@@ -984,6 +1081,7 @@ def main():
                 imu_state.snapshot(),
             )
             state["state"] = "tracking" if state["pose_found"] else "searching_markers"
+            state["camera_epoch"] = camera_epoch
             if state["pose_found"]:
                 state["camera_matrix"] = k.tolist()
                 state["distortion_coefficients"] = d.ravel().tolist()
@@ -992,7 +1090,7 @@ def main():
                 for im in (full, zoom)
             ]
             with ready:
-                if not active.is_set():
+                if not active.is_set() or not shared["camera_open"] or camera_epoch != shared["camera_epoch"]:
                     continue
                 shared.update(
                     full=encoded[0],
@@ -1001,10 +1099,17 @@ def main():
                     updated=time.monotonic(),
                 )
                 ready.notify_all()
+            if active.is_set() and not setting_pending.is_set() and mount_pose_usable(state, points):
+                mount.observe(captured, state, imu_state.sample_near(captured))
+            else:
+                mount.observe(captured, None, None)
             if processed % 30 == 0:
                 print("LIVE", json.dumps(state), flush=True)
     finally:
         stop.set()
+        if imu_worker is not None:
+            imu_stopping.set()
+            imu_worker.join(timeout=5)
         time.sleep(0.7)
         server.shutdown()
         server.server_close()

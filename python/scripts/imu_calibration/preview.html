@@ -7,12 +7,13 @@ body{background:#111b25;color:#e2edf4;font:15px/1.5 system-ui,"Microsoft YaHei",
 body{margin:10px;font-size:14px}h1{font-size:18px;margin:0 0 6px}p{margin:5px 0}button,select{padding:4px 7px;margin:2px}.panel{padding:8px;margin-bottom:6px;min-width:0}
 main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .camera-options,.imu-options{grid-column:1/-1}
-main>section.panel:not(.camera-options){text-align:center}
+main>section.panel:not(.camera-options):not(.imu-options){text-align:center}
 .imu-options canvas{max-width:260px}
+.imu-options a{color:#99dcf0;margin:0 6px}
 input[type=number]{width:7em}
 </style>
 <h1>导航棒几何与 IMU 姿态实时对比</h1>
-<p>视觉：实线 20 mm；IMU：虚线 35 mm（I-X / I-Y / I-Z）。两套轴均以 ID84 的标定原点为起点。X 红、Y 绿、Z 蓝。</p>
+<p>视觉实线和 IMU 虚线均从几何 YAML 的参考原点出发。X 红、Y 绿、Z 蓝。</p>
 <main>
 <section class="panel"><h3>实时相机</h3><div class="cameraView"><img id="cameraImage" src="/stream" alt="实时相机"><canvas id="cameraImu"></canvas></div></section>
 <section class="panel"><h3>导航棒角点与原点放大</h3><div class="cameraView"><img id="zoomImage" src="/zoom" alt="标定原点放大"><canvas id="zoomImu"></canvas></div></section>
@@ -27,6 +28,16 @@ input[type=number]{width:7em}
 <pre id="cameraLog" tabindex="0" style="max-height:10rem;overflow:auto;background:#101923;padding:8px">等待连接相机…</pre></details></section>
 <section class="panel"><h3>IMU 三维姿态</h3><canvas id="attitude" width="440" height="280"></canvas>
 <p id="imuText" role="status"></p></section>
+<section class="panel imu-options" aria-labelledby="mountTitle">
+<h3 id="mountTitle">IMU 安装旋转标定</h3>
+<p>保持相机固定。绕不同轴倾斜、滚转靶标，画面中保留至少两个非共面码，停稳约 1 秒后采样。</p>
+<p><button id="mountTrain" onclick="mountCommand('sample',{split:'train'})" disabled>采训练姿态</button>
+<button id="mountValidation" onclick="mountCommand('sample',{split:'validation'})" disabled>采验证姿态</button>
+<button id="mountSolve" onclick="mountCommand('solve')" disabled>求解并验证</button>
+<button id="mountReset" onclick="mountCommand('reset')" disabled>清空采样</button>
+<a href="/imu/mount/report" download>下载标定报告</a></p>
+<p id="mountStatus" role="status"></p><p id="mountMessage" role="status"></p>
+<small id="mountTip"></small></section>
 <details class="panel imu-options"><summary>IMU 坐标设置和调试状态</summary>
 <p><select id="source" onchange="command('/imu/reset',{source:this.value})"><option value="icm42670">ICM42670 EKF</option><option value="jy931">JY931</option><option value="rion_imu406" hidden disabled>瑞芬 IMU406</option></select>
 <button onclick="command('/imu/align')">将当前 IMU 姿态对齐视觉轴</button><button onclick="command('/imu/reset')">恢复原始姿态</button></p>
@@ -50,12 +61,20 @@ let changingSetting = false;
 let settingPendingRemote = false;
 let cameraCommandPending = false;
 let acquisitionRequested = false;
+let mountBusy = false;
+let mountCameraOpen = false;
+let mountCanSolve = false;
+let mountHasSamples = false;
 
 function updateCameraControls() {
     const settingLocked = changingSetting || settingPendingRemote;
     document.getElementById('connectCamera').disabled = settingLocked || cameraCommandPending || acquisitionRequested;
     document.getElementById('disconnectCamera').disabled = settingLocked || cameraCommandPending || !acquisitionRequested;
     for (const control of document.querySelectorAll('.imu-options button, .imu-options select')) control.disabled = settingLocked;
+    const canCapture = mountCameraOpen && !mountBusy && !settingLocked && !cameraCommandPending;
+    for (const id of ['mountTrain', 'mountValidation']) document.getElementById(id).disabled = !canCapture;
+    document.getElementById('mountSolve').disabled = !canCapture || !mountCanSolve;
+    document.getElementById('mountReset').disabled = !mountHasSamples || mountBusy || settingLocked;
     if (settingLocked) {
         for (const key of ['exposure_us', 'gain']) document.getElementById(key).disabled = true;
     }
@@ -156,13 +175,53 @@ async function command(path, body = {}) {
     }
 }
 
-function widget(sample) {
+function showMount(s) {
+    mountCanSolve = s.training >= s.min_training && s.validation >= s.min_validation;
+    mountHasSamples = Boolean(s.training || s.validation);
+    const count = `训练 ${s.training}/${s.min_training} · 独立验证 ${s.validation}/${s.min_validation}`;
+    const checks = s.result;
+    const errors = checks?.validation.rotation_error_deg;
+    const tips = checks?.validation.tip_orientation_difference_mm;
+    const bound = checks?.validation.tip_rotation_bound_mm;
+    document.getElementById('mountStatus').textContent = checks
+        ? `${count} · ${checks.passed ? '静态验收通过' : '静态验收未通过'} · 角度 RMS ${errors.rms.toFixed(3)}°，最大 ${errors.max.toFixed(3)}°（限值 ${checks.limits_deg.rms}° / ${checks.limits_deg.max}°）· 单姿态对齐 RMS ${checks.single_pose_validation.rotation_error_deg.rms.toFixed(3)}°`
+        : count;
+    document.getElementById('mountTip').textContent = s.tip_available
+        ? (tips ? `验证末端差异 RMS ${tips.rms.toFixed(3)} mm。末端旋转误差上界 RMS ${bound?.rms.toFixed(3) ?? '—'} mm，最大 ${bound?.max.toFixed(3) ?? '—'} mm（限值 ${checks.tip_rotation_bound_limits_mm.rms} / ${checks.tip_rotation_bound_limits_mm.max} mm）。` : '蓝圈为视觉末端，黄十字为 IMU 旋转预测末端。')
+        : '当前 YAML 缺少已验收的末端偏移。仍可求解并下载角度报告，自动应用需要通过末端验收。';
+}
+
+async function mountCommand(action, body = {}) {
+    if (mountBusy || changingSetting || settingPendingRemote) return;
+    mountBusy = true;
+    updateCameraControls();
+    const message = document.getElementById('mountMessage');
+    message.textContent = action === 'solve' ? '正在求解和验证…' : '';
+    try {
+        const response = await fetch('/imu/mount/' + action, {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error);
+        showMount(data);
+        if (action === 'sample') message.textContent = '已记录。换一个姿态，停稳后再采。';
+        if (action === 'solve') message.textContent = data.result.passed
+            ? '已应用安装旋转。' : '未应用此解，请查看报告和留出姿态误差。';
+    } catch (error) {
+        message.textContent = error.message;
+    } finally {
+        mountBusy = false;
+        updateCameraControls();
+    }
+}
+
+function widget(sample, calibrated) {
     let c = document.querySelector('#attitude'),
         g = c.getContext('2d');
     g.clearRect(0, 0, c.width, c.height);
     g.fillStyle = '#9fb3c8';
     g.font = '14px sans-serif';
-    g.fillText('IMU 原始参考系 · 与相机坐标系尚未标定', 16, 25);
+    g.fillText(calibrated ? '相机参考系 · IMU 推算的靶标姿态' : 'IMU 原始参考系', 16, 25);
     if (!sample?.fresh) {
         g.fillText('无新鲜有效姿态数据', 130, 145);
         return
@@ -170,7 +229,7 @@ function widget(sample) {
     let r = sample.matrix,
         origin = [220, 165],
         scale = 85;
-    // Oblique projection only for inspecting the raw 3D orientation, not a camera projection.
+    // Oblique projection for the 3D widget.
     const project = v => [origin[0] + scale * (.85 * v[0] + .5 * v[1]), origin[1] + scale * (.3 * v[0] - .5 * v[1] - .85 * v[2])];
     const vertices = Array.from({length: 8}, (_, index) => {
         const point = [index & 1 ? .55 : -.55, index & 2 ? .38 : -.38, index & 4 ? .16 : -.16];
@@ -233,6 +292,8 @@ setInterval(async () => {
         statusFailures = 0;
         connectionStatus.hidden = true;
         const imu = s.imu || {};
+        mountCameraOpen = s.camera_open && s.acquisition_requested;
+        if (s.imu_mount) showMount(s.imu_mount);
         showCameraLog(s.camera_logs || []);
         document.getElementById('cameraState').textContent = cameraStates[s.state] || s.state;
         if (!cameraCommandPending) {
@@ -244,6 +305,7 @@ setInterval(async () => {
             ...s
         };
         delete compact.imu;
+        delete compact.imu_mount;
         delete compact.camera_logs;
         compact.imu_connected = imu.connected;
         compact.imu_samples = imu.received_samples;
@@ -287,8 +349,8 @@ function cameraAxes(imu) {
             zp = anchor.zoom_projection;
         if (d.length !== 5 || (zoom && !zp)) continue;
 
-        function project(v) {
-            let p = t.map((a, i) => a + r[i].reduce((sum, x, j) => sum + x * v[j], 0));
+        function project(v, rotation = r) {
+            let p = t.map((a, i) => a + rotation[i].reduce((sum, x, j) => sum + x * v[j], 0));
             if (p[2] <= 1) return null;
             let x = p[0] / p[2],
                 y = p[1] / p[2],
@@ -317,8 +379,29 @@ function cameraAxes(imu) {
             g.stroke();
             g.setLineDash([]);
             g.font = '15px sans-serif';
-            g.fillText(['I-X', 'I-Y', 'I-Z'][i], ...end)
-        })
+            g.fillText((imu.display_mode === 'mount_calibration' ? 'M-' : 'I-') + 'XYZ'[i], ...end)
+        });
+        if (anchor.tip_offset_mm) {
+            const visualTip = project(anchor.tip_offset_mm, anchor.camera_from_marker);
+            const imuTip = project(anchor.tip_offset_mm);
+            g.lineWidth = 2;
+            if (visualTip) {
+                g.strokeStyle = '#72d5ff';
+                g.beginPath();
+                g.arc(...visualTip, 7, 0, Math.PI * 2);
+                g.stroke();
+            }
+            if (imuTip) {
+                const [x, y] = imuTip;
+                g.strokeStyle = '#ffda73';
+                g.beginPath();
+                g.moveTo(x - 5, y);
+                g.lineTo(x + 5, y);
+                g.moveTo(x, y - 5);
+                g.lineTo(x, y + 5);
+                g.stroke();
+            }
+        }
     }
 }
 
@@ -334,8 +417,11 @@ function updateImu(imu) {
     }
     source.value = imu.source;
     cameraAxes(imu);
-    widget(imu.connected ? p : null);
-    document.querySelector('#mode').textContent = imu.display_mode === 'single_pose_alignment' ? '单次姿态显示对齐 · 未完成安装外参标定' : '原始 IMU 姿态 · 尚未与相机配准';
+    const calibrated = imu.display_mode === 'mount_calibration';
+    const sample = calibrated && p ? {...p, matrix: imu.display_matrix, fresh: Boolean(imu.display_matrix)} : p;
+    widget(imu.connected ? sample : null, calibrated);
+    document.querySelector('#mode').textContent = calibrated ? '正在应用多姿态安装旋转标定'
+        : imu.display_mode === 'single_pose_alignment' ? '单次姿态显示对齐' : '原始 IMU 姿态 · 尚未与相机配准';
     document.querySelector('#imuText').textContent = p ? `${imu.source} | ${p.fresh&&imu.connected?'有效':'过期 / 无效'} | 样本年龄 ${p.sample_age_ms} ms\nWXYZ: ${p.quaternion_wxyz.map(v=>v.toFixed(5)).join(', ')}\nRoll / Pitch / Yaw: ${p.roll_pitch_yaw_deg.map(v=>v.toFixed(2)+'°').join(' / ')}` : '尚未收到所选 IMU 数据';
     const imuText = document.querySelector('#imuText');
     if (imu.rion_status?.message) imuText.textContent += '\n' + imu.rion_status.message;

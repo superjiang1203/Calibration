@@ -30,6 +30,9 @@ class ImuState:
         self.source = source
         self.available_sources = ("rion_imu406",) if source == "rion_imu406" else ("icm42670", "jy931")
         self.alignment = None
+        self.mount_alignment = None
+        self.history = deque(maxlen=600)
+        self.reference_revision = 0
         self.connected = False
         self.received = 0.0
         self.jy_status = None
@@ -54,12 +57,12 @@ class ImuState:
                 timestamp = int(packet[timestamp_key])
                 old = self.samples.get(source)
                 # Reboot/wrapped device time invalidates a display reference.
-                if (
-                    old
-                    and timestamp < old[timestamp_key]
-                    and source == self.source
-                ):
+                if (old and source == self.source
+                        and (timestamp < old[timestamp_key] or now - old["received"] > 2)):
                     self.alignment = None
+                    self.mount_alignment = None
+                    self.history.clear()
+                    self.reference_revision += 1
                 self.samples[source] = dict(
                     quaternion_wxyz=(q / np.linalg.norm(q)).tolist(),
                     matrix=r.tolist(),
@@ -68,6 +71,12 @@ class ImuState:
                     relay_age_ms=lag,
                 )
                 self.samples[source][timestamp_key] = timestamp
+                if self.samples[source]["valid"]:
+                    self.history.append((now - lag / 1000, {
+                        "source": source, "matrix": r.tolist(), "timestamp_ms": timestamp,
+                        "reference_revision": self.reference_revision,
+                        "angular_velocity_deg_s": packet.get("angular_velocity_deg_s"),
+                    }))
                 if source == "rion_imu406":
                     for key in ("acceleration_g", "angular_velocity_deg_s"):
                         self.samples[source][key] = packet[key]
@@ -78,9 +87,13 @@ class ImuState:
                 )
                 self.connected = True
             elif kind == "connection":
+                if self.connected and not packet.get("connected"):
+                    self.reference_revision += 1
                 self.connected = bool(packet.get("connected"))
                 if not self.connected:
                     self.alignment = None
+                    self.mount_alignment = None
+                    self.history.clear()
             elif kind == "jy931_status":
                 self.jy_status = {
                     k: packet.get(k)
@@ -93,8 +106,12 @@ class ImuState:
             elif kind == "rion_status" and self.source == "rion_imu406":
                 self.rion_status = {key: packet.get(key) for key in ("state", "message")}
                 if self.rion_status["state"] == "disconnected":
+                    if self.connected:
+                        self.reference_revision += 1
                     self.connected = False
                     self.alignment = None
+                    self.mount_alignment = None
+                    self.history.clear()
                     self.samples.pop(self.source, None)
                     self.arrivals.pop(self.source, None)
             else:
@@ -139,7 +156,11 @@ class ImuState:
                 and now - self.received < 2
             ):
                 r = np.array(selected["matrix"])
-                display = ((self.alignment @ r) if registered else r).tolist()
+                if self.mount_alignment is not None:
+                    world, mount = self.mount_alignment
+                    display = (world @ r @ mount.T).tolist()
+                else:
+                    display = ((self.alignment @ r) if registered else r).tolist()
             return dict(
                 source=self.source,
                 available_sources=self.available_sources,
@@ -147,15 +168,14 @@ class ImuState:
                 sources=sources,
                 selected=selected,
                 display_matrix=display,
-                display_mode="single_pose_alignment"
-                if registered
-                else "raw_unregistered",
+                display_mode=("mount_calibration" if self.mount_alignment is not None
+                              else "single_pose_alignment" if registered else "raw_unregistered"),
                 absolute_orientation_comparison_valid=False,
                 received_samples=self.count,
                 jy931_status=self.jy_status,
                 rion_status=self.rion_status,
                 timing_note="Host-receive alignment; camera and IMU are not hardware synchronized",
-                note="Single pose assumes coincident mounting axes; not an IMU-to-marker extrinsic calibration",
+                note="Mount calibration estimates the fixed rotation between IMU and marker axes.",
             )
 
     def align(self, visual_rotation):
@@ -168,14 +188,44 @@ class ImuState:
             self.alignment = (
                 np.asarray(visual_rotation) @ np.array(s["selected"]["matrix"]).T
             )
+            self.mount_alignment = None
+
+    def sample_near(self, captured):
+        with self.lock:
+            candidates = ((abs(stamp - captured), sample) for stamp, sample in self.history
+                          if sample["source"] == self.source)
+            gap, sample = min(candidates, default=(float("inf"), None), key=lambda item: item[0])
+            selected = self.samples.get(self.source)
+            if gap <= 0.12 and self.connected and selected and selected["valid"]:
+                return dict(sample, host_time_difference_ms=gap * 1000)
+
+    def selected_source(self):
+        with self.lock:
+            return self.source
+
+    def apply_mount(self, result):
+        with self.lock:
+            selected = self.samples.get(self.source)
+            if (self.source != result["source"] or not self.connected
+                    or self.reference_revision != result["reference_revision"]
+                    or not selected or not selected["valid"]
+                    or time.monotonic() - selected["received"] + selected["relay_age_ms"] / 1000 > 0.5):
+                raise ValueError("IMU 已断开或姿态参考系已改变。")
+            self.alignment = None
+            self.mount_alignment = (np.asarray(result["camera_from_imu_world"]),
+                                    np.asarray(result["marker_from_imu"]))
 
     def reset(self, source=None):
         with self.lock:
             if source is not None:
                 if source not in self.available_sources:
                     raise ValueError("Unknown IMU source")
+                if source != self.source:
+                    self.reference_revision += 1
+                    self.history.clear()
                 self.source = source
             self.alignment = None
+            self.mount_alignment = None
 
 
 def project_imu_axes(sample, t, k, d, length=35.0):

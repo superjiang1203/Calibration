@@ -2,6 +2,7 @@
 
 import argparse
 import io
+import os
 import shlex
 import subprocess
 import sys
@@ -39,7 +40,7 @@ def upload(ssh, directory, geometry, intrinsics, remote_python):
     }
     if intrinsics is not None:
         files["intrinsics.yml"] = intrinsics
-    for name in ("__init__.py", "attitude.py", "preview.py", "preview.html"):
+    for name in ("__init__.py", "attitude.py", "mount.py", "preview.py", "preview.html", "relay.py", "rion.py"):
         relative = f"python/scripts/imu_calibration/{name}"
         files[relative] = ROOT / relative
     archive = io.BytesIO()
@@ -142,7 +143,6 @@ def main():
     parser.add_argument(
         "--bridge",
         type=Path,
-        default=ROOT / "output/imu_attitude/build/Release/imu_attitude_bridge.exe",
     )
     parser.add_argument("--password-prompt", action="store_true")
     parser.add_argument("--no-browser", action="store_true")
@@ -156,9 +156,6 @@ def main():
         value = getattr(args, name)
         if value is not None and (not args.ssh or remote_yaml_path(value) is None):
             setattr(args, name, Path(value).resolve())
-    if not rion and not args.bridge.is_file():
-        parser.error(f"ICM42670 / JY931 bridge not found: {args.bridge}. "
-                     "For RION IMU406, select RION IMU406 as the Studio IMU source.")
     for path in (args.geometry, args.intrinsics):
         if isinstance(path, str):
             continue
@@ -167,19 +164,22 @@ def main():
     if rion:
         from importlib.util import find_spec
 
-        if find_spec("serial") is None:
+        if args.local and find_spec("serial") is None:
             parser.error("IMU406 requires pyserial in the Studio Python environment.")
         if not args.imu_port.strip() or args.imu_baud <= 0 or not 0 <= args.imu_address <= 254:
             parser.error("Invalid IMU406 serial port, baud rate or address.")
         producer = [sys.executable, "-u", "-m", "python.scripts.imu_calibration.rion",
                     "--port", args.imu_port, "--baud", str(args.imu_baud),
                     "--address", str(args.imu_address)]
-    else:
-        producer = [str(args.bridge.resolve())]
-
     if args.local:
         if args.ssh:
             parser.error("--local and --ssh are mutually exclusive")
+        if not rion:
+            relative = "Release/imu_attitude_bridge.exe" if os.name == "nt" else "imu_attitude_bridge"
+            bridge = args.bridge or ROOT / "output/imu_attitude/build" / relative
+            if not bridge.is_file():
+                parser.error(f"ICM42670 / JY931 bridge not found: {bridge}")
+            producer = [str(bridge.resolve())]
         return launch_local(args, producer)
     try:
         profile = load_profile(args.ssh_config, args.ssh) if args.ssh else {}
@@ -196,9 +196,20 @@ def main():
         getpass("SSH password: ") if args.password_prompt else profile.get("password")
     )
     with connect(host, user, password, port=profile.get("port", 22)) as ssh:
+        if rion:
+            if args.imu_port != "auto" and not args.imu_port.startswith("/dev/"):
+                parser.error("Linux IMU406 serial port must be auto or a /dev/ path.")
+            run_remote(ssh, args.remote_python, "-c", "import serial")
+            remote_imu = ["--imu-port", args.imu_port, "--imu-baud", str(args.imu_baud),
+                          "--imu-address", str(args.imu_address)]
+        else:
+            bridge = remote_yaml_path(str(args.bridge)) if args.bridge else profile.get("imu_bridge")
+            if not isinstance(bridge, str) or not bridge.startswith("/") or bridge.lower().endswith(".exe"):
+                parser.error("Set the Linux IMU bridge absolute path in the SSH profile's imu_bridge field.")
+            run_remote(ssh, "test", "-x", bridge)
+            remote_imu = ["--imu-bridge", bridge]
         directory = run_remote(ssh, "mktemp", "-d", "/tmp/imu-calibration.XXXXXXXX")
-        server = worker = None
-        stopping = Event()
+        server = None
         try:
             upload(ssh, directory, args.geometry, args.intrinsics, args.remote_python)
             command = shlex.join(
@@ -216,6 +227,7 @@ def main():
                     args.camera,
                     "--imu-source",
                     args.imu_source,
+                    *remote_imu,
                     "--host",
                     "127.0.0.1",
                     "--port",
@@ -254,19 +266,14 @@ def main():
                     time.sleep(0.2)
             else:
                 raise RuntimeError(run_remote(ssh, "cat", f"{directory}/preview.log"))
-            worker = Thread(target=forward, args=(producer, url, stopping))
-            worker.start()
             print(url, flush=True)
             if not args.no_browser:
                 webbrowser.open(url)
-            while not stopping.wait(0.5) and ssh.get_transport().is_active():
-                pass
+            while ssh.get_transport().is_active():
+                time.sleep(0.5)
         except KeyboardInterrupt:
             pass
         finally:
-            stopping.set()
-            if worker is not None:
-                worker.join()
             if server is not None:
                 server.shutdown()
                 server.server_close()

@@ -49,6 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--camera", choices=("galaxy", "vcamera"), help="Marker 或竖轴采集使用的相机")
     parser.add_argument("--camera-intrinsics", type=Path, help="所选相机的内参 YAML")
     parser.add_argument("--tracking-geometry", type=Path)
+    parser.add_argument("--marker-dictionary")
     parser.add_argument("--pivot-geometry", type=Path)
     parser.add_argument("--tracking-intrinsics", type=Path)
     add_target_arguments(parser, PROJECT_ROOT)
@@ -108,6 +109,13 @@ def main(argv=None) -> int:
         if not isinstance(configured, dict):
             raise ValueError("Workflow configuration must be a JSON object")
         configured_mode = configured.get("mode")
+        if args.marker_dictionary:
+            from ..marker_calibration.live_tracking import DIRECT_DICTIONARIES
+
+            if (args.command != "capture" or configured.get("sensor_type") not in ("galaxy", "vcamera")
+                    or args.tracking_geometry or args.tracking_intrinsics
+                    or args.marker_dictionary not in DIRECT_DICTIONARIES):
+                raise ValueError("Select a supported marker dictionary for direct Galaxy or Vcamera preview detection.")
         if args.pivot_geometry and configured_mode != "marker_pivot":
             raise ValueError("--pivot-geometry requires a marker_pivot configuration.")
         if (args.tracking_geometry or args.tracking_intrinsics) and (
@@ -146,7 +154,11 @@ def main(argv=None) -> int:
             raise ValueError("detect requires a marker_geometry configuration")
         direct_preview = args.command == "capture" and "sensor_type" in configured
         config = load_preview_config(config_path, configured) if direct_preview else load_config(config_path)
-        if args.tracking_geometry:
+        if args.marker_dictionary:
+            from ..marker_calibration.live_tracking import LiveMarkerDetection
+
+            config["live_tracking"] = LiveMarkerDetection(args.marker_dictionary)
+        elif args.tracking_geometry:
             from ..marker_calibration.live_tracking import LiveTracking
 
             config["live_tracking"] = LiveTracking(
