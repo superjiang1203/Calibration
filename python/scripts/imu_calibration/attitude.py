@@ -168,6 +168,7 @@ class ImuState:
                     display = ((self.alignment @ r) if registered else r).tolist()
             return dict(
                 source=self.source,
+                reference_revision=self.reference_revision,
                 available_sources=self.available_sources,
                 connected=self.connected and now - self.received < 2,
                 sources=sources,

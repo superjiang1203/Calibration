@@ -6,6 +6,7 @@ body{background:#111b25;color:#e2edf4;font:15px/1.5 system-ui,"Microsoft YaHei",
 .cameraView{position:relative;display:inline-block;max-width:100%}.cameraView img{display:block}.cameraView canvas{position:absolute;left:0;top:0;max-width:none;border-radius:0;background:transparent;pointer-events:none}
 body{margin:10px;font-size:14px}h1{font-size:18px;margin:0 0 6px}p{margin:5px 0}button,select{padding:4px 7px;margin:2px}.panel{padding:8px;margin-bottom:6px;min-width:0}
 main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+@media(max-width:700px){main{grid-template-columns:minmax(0,1fr)}}
 .camera-options,.imu-options{grid-column:1/-1}
 main>section.panel:not(.camera-options):not(.imu-options){text-align:center}
 .imu-options canvas{max-width:260px}
@@ -15,8 +16,6 @@ input[type=number]{width:7em}
 <h1>导航棒几何与 IMU 姿态实时对比</h1>
 <p>视觉实线和 IMU 虚线均从几何 YAML 的参考原点出发。X 红、Y 绿、Z 蓝。</p>
 <main>
-<section class="panel"><h3>实时相机</h3><div class="cameraView"><img id="cameraImage" src="/stream" alt="实时相机"><canvas id="cameraImu"></canvas></div></section>
-<section class="panel"><h3>导航棒角点与原点放大</h3><div class="cameraView"><img id="zoomImage" src="/zoom" alt="标定原点放大"><canvas id="zoomImu"></canvas></div></section>
 <section class="panel camera-options">
 <p><button id="connectCamera" onclick="cameraCommand('/start')">连接相机</button><button id="disconnectCamera" onclick="cameraCommand('/stop')" disabled>断开相机</button> <span id="cameraState"></span></p>
 <p id="cameraCommandStatus" role="status"></p>
@@ -28,6 +27,11 @@ input[type=number]{width:7em}
 <pre id="cameraLog" tabindex="0" style="max-height:10rem;overflow:auto;background:#101923;padding:8px">等待连接相机…</pre></details></section>
 <section class="panel"><h3>IMU 三维姿态</h3><canvas id="attitude" width="440" height="280"></canvas>
 <p id="imuText" role="status"></p></section>
+<section class="panel"><h3>靶标 ROI 与角点</h3>
+<div class="cameraView"><img id="zoomImage" src="/zoom" alt="靶标 ROI 放大"><canvas id="zoomImu"></canvas></div>
+<p id="roiQuality"></p><p id="driftStatus">等待有效的视觉和 IMU 数据…</p></section>
+<details class="panel camera-options"><summary>全景相机画面</summary>
+<div class="cameraView"><img id="cameraImage" alt="实时相机全景"><canvas id="cameraImu"></canvas></div></details>
 <section class="panel imu-options" aria-labelledby="mountTitle">
 <h3 id="mountTitle">IMU 安装旋转标定</h3>
 <p>保持相机固定。绕不同轴倾斜、滚转靶标，画面中保留至少两个非共面码，停稳约 1 秒后采样。</p>
@@ -321,6 +325,11 @@ setInterval(async () => {
         statusFailures = 0;
         connectionStatus.hidden = true;
         mountCameraOpen = s.camera_open && s.acquisition_requested;
+        const ids = s.visible_ids || [];
+        const rms = value => value == null ? '—' : value.toFixed(2) + ' px';
+        document.getElementById('roiQuality').textContent = ids.length
+            ? `可见 ID ${ids.join('、')} · 拟合 RMS ${rms(s.fit_rmse_px)} · 留出 RMS ${rms(s.heldout_rmse_px)}`
+            : '未检测到靶标码。';
         if (s.imu_mount && !mountBusy) showMount(s.imu_mount);
         showCameraLog(s.camera_logs || []);
         document.getElementById('cameraState').textContent = cameraStates[s.state] || s.state;
@@ -426,6 +435,49 @@ let imuTicks = [],
     lastImuTimestamp = null,
     lastImuText = 0;
 
+let driftRows = [], driftReference, lastDriftCheck = -Infinity;
+
+function rotationChange(a, b) {
+    const trace = a.reduce((sum, row, i) =>
+        sum + row.reduce((dot, value, j) => dot + value * b[i][j], 0), 0);
+    return Math.acos(Math.max(-1, Math.min(1, (trace - 1) / 2))) * 180 / Math.PI;
+}
+
+function updateDrift(imu, now) {
+    if (now - lastDriftCheck < 150) return;
+    lastDriftCheck = now;
+    const status = document.getElementById('driftStatus');
+    const pose = imu.visual_anchor;
+    const sample = imu.selected;
+    const reference = `${imu.source}/${imu.reference_revision}/${pose?.camera_epoch}`;
+    if (reference !== driftReference || now - driftRows.at(-1)?.time > 500) driftRows = [];
+    driftReference = reference;
+    status.classList.remove('warn');
+    if (!pose?.quality_ok || !sample?.fresh || !imu.connected) {
+        driftRows = [];
+        status.textContent = '漂移检查需要清晰的靶标角点和有效 IMU 数据。';
+        return;
+    }
+    driftRows.push({time: now, pose, matrix: sample.matrix, yaw: sample.roll_pitch_yaw_deg[2]});
+    driftRows = driftRows.filter(row => now - row.time <= 2200);
+    const first = driftRows[0];
+    if (now - first.time < 1800) {
+        status.textContent = '请保持靶标静止约 2 秒，检查漂移。';
+        return;
+    }
+    if (driftRows.some(row => rotationChange(first.pose.camera_from_marker, row.pose.camera_from_marker) > 0.5 ||
+        Math.hypot(...row.pose.translation_mm.map((value, i) => value - first.pose.translation_mm[i])) > 1.5)) {
+        status.textContent = '视觉检测到靶标姿态或位置在变化。请停稳后观察漂移。';
+        return;
+    }
+    const change = Math.max(...driftRows.map(row => rotationChange(first.matrix, row.matrix)));
+    const yaw = (sample.roll_pitch_yaw_deg[2] - first.yaw + 540) % 360 - 180;
+    const warning = change >= 2;
+    status.classList.toggle('warn', warning);
+    status.textContent = `视觉稳定 · 约 2 秒 IMU 最大姿态变化 ${change.toFixed(2)}° · 原始 Yaw 变化 ${yaw.toFixed(2)}°` +
+        (warning ? ' · 疑似漂移' : '');
+}
+
 function updateImu(imu) {
     let p = imu.selected;
     const source = document.querySelector('#source');
@@ -454,6 +506,7 @@ function updateImu(imu) {
         if (imuTicks.length > 100) imuTicks.shift()
     }
     let now = performance.now();
+    updateDrift(imu, now);
     if (now - lastImuText > 300) {
         lastImuText = now;
         let hz = imuTicks.length > 1 && p?.fresh ? (imuTicks.length - 1) * 1000 / (imuTicks.at(-1) - imuTicks[0]) : 0;
@@ -465,7 +518,7 @@ let imuEvents;
 function updateStreams() {
     for (const [id, path] of [['cameraImage', '/stream'], ['zoomImage', '/zoom']]) {
         const img = document.getElementById(id);
-        if (document.hidden) img.removeAttribute('src');
+        if (document.hidden || img.closest('details')?.open === false) img.removeAttribute('src');
         else if (!img.hasAttribute('src')) img.src = path;
     }
     if (document.hidden) {
@@ -476,9 +529,14 @@ function updateStreams() {
         imuEvents.onmessage = event => updateImu(JSON.parse(event.data));
         imuEvents.onerror = () => {
             document.querySelector('#rate').textContent = 'IMU 推送连接中断，正在重连…';
+            driftRows = [];
+            const status = document.getElementById('driftStatus');
+            status.classList.remove('warn');
+            status.textContent = 'IMU 数据连接中断，暂停漂移检查。';
         };
     }
 }
+document.getElementById('cameraImage').closest('details').addEventListener('toggle', updateStreams);
 document.addEventListener('visibilitychange', updateStreams);
 updateStreams();
 </script></html>

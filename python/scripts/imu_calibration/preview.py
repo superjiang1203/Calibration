@@ -299,14 +299,11 @@ def overlay(
             + imu["source"]
             + " | "
             + imu["display_mode"]
-            + " | NOT extrinsic calibrated"
         )
         cv2.rectangle(canvas, (0, 82), (canvas.shape[1], 108), (20, 20, 20), -1)
         cv2.putText(canvas, label, (12, 101), 0, 0.48, (100, 230, 255), 1, cv2.LINE_AA)
     if observed:
-        all_points = np.concatenate(
-            list(observed.values()) + ([] if imu_pixels is None else [imu_pixels])
-        )
+        all_points = np.concatenate(list(observed.values()))
         lo = np.maximum(0, np.floor(all_points.min(axis=0) - 45).astype(int))
         hi = np.minimum(
             [gray.shape[1], gray.shape[0]],
@@ -539,6 +536,9 @@ def main():
                                 distortion_coefficients=visual["distortion_coefficients"],
                                 full_projection_scale=visual["full_projection_scale"],
                                 zoom_projection=visual.get("zoom_projection"),
+                                camera_from_marker=visual["camera_from_marker"],
+                                camera_epoch=visual["camera_epoch"],
+                                quality_ok=visual.get("quality_rejection") is None,
                             )
                             if active.is_set()
                             and visual.get("pose_found")
@@ -548,9 +548,6 @@ def main():
                         anchor = sample["visual_anchor"]
                         if anchor is not None and tip_offset is not None and sample["display_mode"] == "mount_calibration":
                             anchor["tip_offset_mm"] = tip_offset
-                            anchor["camera_from_marker"] = cv2.Rodrigues(
-                                np.asarray(visual["rotation_rodrigues"])
-                            )[0].tolist()
                         key = (
                             sample["received_samples"],
                             sample["display_mode"],
@@ -1109,6 +1106,9 @@ def main():
             if state["pose_found"]:
                 state["camera_matrix"] = k.tolist()
                 state["distortion_coefficients"] = d.ravel().tolist()
+                state["camera_from_marker"] = cv2.Rodrigues(np.asarray(state["rotation_rodrigues"]))[0].tolist()
+            state["quality_rejection"] = ("camera_settings_pending" if setting_pending.is_set()
+                                          else mount_pose_rejection(state, points))
             encoded = [
                 cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tobytes()
                 for im in (full, zoom)
@@ -1117,8 +1117,6 @@ def main():
                 state, measured_corners_px={str(mid): corners.tolist() for mid, corners in observed.items()},
                 camera_matrix=k.tolist(), distortion_coefficients=d.ravel().tolist(),
                 image_size=list(gray.shape[1::-1]),
-                quality_rejection="camera_settings_pending" if setting_pending.is_set()
-                else mount_pose_rejection(state, points),
             )
             matched_imu = imu_state.sample_near(captured)
             mount.observe(captured, observation, matched_imu)
