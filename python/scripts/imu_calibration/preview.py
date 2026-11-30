@@ -694,7 +694,10 @@ def main():
                             raise ValueError("本次标定已退出。")
                         if self.path == "/imu/mount/finish":
                             mount.finish()
-                            print(f"Results: {mount.report_path}", flush=True)
+                            if mount.report_path.is_file():
+                                print(f"Results: {mount.report_path}", flush=True)
+                            else:
+                                print("IMU_PREVIEW_FINISHED", flush=True)
                             stop.set()
                         elif self.path == "/imu/mount/reset":
                             mount.reset()

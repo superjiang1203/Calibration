@@ -155,8 +155,7 @@ def run_configured(command, config_path, session=None, *, geometry=None, camera_
         select_capture_camera(capture_config, camera_vendor, camera_intrinsics)
         camera_path = capture_config["camera_parameters"]
         camera = load_camera(camera_path) if camera_path else None
-        session = timestamp_directory(PROJECT_ROOT / "data")
-        print(f"Capture session: {session}", flush=True)
+        session = timestamp_directory(PROJECT_ROOT / "data", create=False)
         if not capture_session(capture_config, session, camera):
             print("No pivot images saved.", flush=True)
             return 1

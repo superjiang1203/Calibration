@@ -78,15 +78,17 @@ def main(argv=None):
         if args.command in ('run', 'capture'):
             from .marker_session import capture_session
 
-            session = session_path(args.session) if args.session is not None else timestamp_directory(PROJECT_ROOT / 'data')
+            session = session_path(args.session) if args.session is not None else timestamp_directory(PROJECT_ROOT / 'data', create=False)
             camera_path = session / 'camera_params.yml' if args.session is not None else config['camera_parameters']
             camera = load_camera(camera_path) if camera_path and (config['camera_parameters'] is not None or camera_path.is_file()) else None
-            print(f'Capture session: {session}', flush=True)
             if board:
                 print(f'Group 1: show top ID {marker["reference_marker_id"]} and a side ID. '
                       'Move the camera within each group; only reposition the target after Next group (N).', flush=True)
             print(f'Rotate and tilt the target; cover all {marker["expected_count"]} IDs with overlapping views. SPACE saves; Q/ESC finishes.', flush=True)
             captured = capture_session(config, session, camera, resume=args.session is not None)
+            if not captured:
+                print('No Marker images saved.', flush=True)
+                return 0 if args.command == 'capture' else 1
             print(f'Saved {captured} images: {session}', flush=True)
             if args.command == 'capture':
                 print(f'Calibrate: python python/scripts/calibrate_marker.py calibrate --config "{config["_config_path"]}" --session "{session}"')

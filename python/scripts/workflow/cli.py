@@ -174,16 +174,17 @@ def main(argv=None) -> int:
         else:
             from ..sensor_intrinsics.checkerboard_session import capture_session
 
-            preview_only = config["mode"] == "camera_preview"
-            session = timestamp_directory(PROJECT_ROOT / "data", create=not preview_only)
-            if not preview_only:
-                print(f"Capture session: {session}")
+            session = timestamp_directory(PROJECT_ROOT / "data", create=False)
             captured = capture_session(config, session)
             if isinstance(captured, int) and captured != 0:
                 return captured
             if args.command == "capture":
-                print(f"Saved capture session: {session}")
+                if session.is_dir():
+                    print(f"Saved capture session: {session}")
                 return 0
+            if not (session / "capture_metadata.json").is_file():
+                print("No calibration images saved.")
+                return 1
             if config["mode"] == "sensor_extrinsics":
                 metadata = json.loads((session / "capture_metadata.json").read_text(encoding="utf-8"))
                 if not metadata.get("pairs"):

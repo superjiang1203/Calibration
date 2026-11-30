@@ -15,7 +15,7 @@ from ..sensor_capture.sources import open_sources, read_sources
 from ..session_storage import sensor_image_directories, utc_now_iso, write_image, write_json
 from ..sensor_capture.preview import CaptureView
 from ..sensor_intrinsics.detection import prepare_gray8
-from .marker_io import create_detector, detect, detect_gray, detection_gray, load_camera, refine_marker_corners
+from .marker_io import create_detector, detect, detect_gray, detection_gray, refine_marker_corners
 
 
 class StableLabels:
@@ -358,6 +358,7 @@ def _capture_session(config, session, camera, resume, view):
     label_state = StableLabels()
     adapters, paths, seen = [], [], Counter()
     use_factory = config["camera_parameters"] is None
+    factory = None
     session_camera_path = session / 'camera_params.yml'
     sensor_record = {key: str(value) if hasattr(value, '__fspath__') else value for key, value in sensor.items()}
     metadata = {'schema_version': 2, 'calibration_type': 'marker_geometry',
@@ -368,7 +369,6 @@ def _capture_session(config, session, camera, resume, view):
                 'camera_parameters': 'camera_params.yml', 'saved_views': [], 'calibration_complete': False}
     if config.get('_config_path'):
         metadata['capture_config'] = str(config['_config_path'])
-    session.mkdir(parents=True, exist_ok=True)
     if resume:
         metadata = json.loads((session / 'capture_metadata.json').read_text(encoding='utf-8-sig'))
         if (metadata.get('calibration_type') != 'marker_geometry' or
@@ -379,11 +379,10 @@ def _capture_session(config, session, camera, resume, view):
         if any(not (session / path).is_file() for path in paths):
             raise ValueError('Resume session has missing original images')
         seen.update(mid for view in metadata['saved_views'] for mid in view['ids'])
+        print(f'Capture session: {session}', flush=True)
     else:
-        if any(session.iterdir()):
+        if session.exists() and any(session.iterdir()):
             raise ValueError(f'Capture directory is not empty: {session}; use resume explicitly')
-        if not use_factory:
-            shutil.copyfile(config['camera_parameters'], session_camera_path)
     groups = None
     if config['marker'].get('checkerboard'):
         saved_marker = metadata['marker']
@@ -429,11 +428,10 @@ def _capture_session(config, session, camera, resume, view):
                  f'one held-out shot and {groups.options["min_view_angle_deg"]:g} deg of viewing spread.')
         if resume:
             view.log('Resume the same physical placement in the current group. Use Next group before moving the target.')
-    write_json(session / 'capture_metadata.json', metadata)
     frame_number = len(paths)
     title = 'Instrument calibration | SPACE save | Q / ESC finish'
     def open_camera():
-        nonlocal camera
+        nonlocal camera, factory
         opened = open_sources([sensor])
         try:
             current = opened[0][0].metadata()
@@ -444,13 +442,12 @@ def _capture_session(config, session, camera, resume, view):
                 raise ValueError('Cannot capture into the same session with a different camera serial number')
             factory = current.get('sdk_intrinsics') or {}
             if use_factory:
-                from ..sensor_capture.vcamera import write_factory_intrinsics
-
                 if not factory:
                     raise ValueError('Vcamera SDK 未提供当前采集模式的出厂内参。')
                 if camera is None:
-                    write_factory_intrinsics(factory, session_camera_path)
-                    camera = load_camera(session_camera_path)
+                    camera = {'matrix': np.asarray(factory['camera_matrix'], dtype=float),
+                              'distortion': np.asarray(factory['distortion_coefficients'], dtype=float).reshape(-1),
+                              'image_size': list(factory['image_size'])}
                     metadata['camera_parameters_source'] = factory.get('source', 'Vcamera SDK')
                     if groups:
                         groups.set_camera(camera)
@@ -465,7 +462,6 @@ def _capture_session(config, session, camera, resume, view):
             if size is not None and list(size) != list(camera['image_size']):
                 raise ValueError(f'相机图像尺寸 {size} 与所选内参的尺寸 {camera["image_size"]} 不一致。')
             metadata['sensors'][0]['capture_metadata'] = current
-            write_json(session / 'capture_metadata.json', metadata)
             return opened
         except Exception:
             for adapter, _ in reversed(opened):
@@ -576,6 +572,14 @@ def _capture_session(config, session, camera, resume, view):
                 while (session / relative).exists():
                     frame_number += 1
                     relative = f'{directory}/{frame_number:04d}.png'
+                if not session_camera_path.is_file():
+                    session.mkdir(parents=True, exist_ok=True)
+                    if use_factory:
+                        from ..sensor_capture.vcamera import write_factory_intrinsics
+
+                        write_factory_intrinsics(factory, session_camera_path)
+                    else:
+                        shutil.copyfile(config['camera_parameters'], session_camera_path)
                 write_image(session / relative, image)
                 frame_number += 1
                 paths.append(relative)
@@ -589,6 +593,8 @@ def _capture_session(config, session, camera, resume, view):
                     view.group_status = groups.status()
                     metadata['capture_complete'] = view.group_status['complete']
                 write_json(session / 'capture_metadata.json', metadata)
+                if len(paths) == 1:
+                    print(f'Capture session: {session}', flush=True)
                 if groups:
                     view.marker_save_feedback = {'saved': True, 'message': f'已保存 {relative}'}
                 view.log(f'Saved {relative}: IDs={record["ids"]}; counts={dict(sorted(seen.items()))}')
@@ -601,6 +607,6 @@ def _capture_session(config, session, camera, resume, view):
     finally:
         for adapter, _ in reversed(adapters):
             adapter.close()
-    if groups and not groups.status()['complete']:
+    if paths and groups and not groups.status()['complete']:
         view.log(f'Partial session saved. Missing qualified IDs: {groups.status()["missing"]}.')
     return len(paths)

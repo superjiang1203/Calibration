@@ -294,6 +294,8 @@ def main():
                     if saved:
                         print(saved, flush=True)
                         break
+                    if "IMU_PREVIEW_FINISHED" in log.splitlines():
+                        break
         except KeyboardInterrupt:
             pass
         finally:

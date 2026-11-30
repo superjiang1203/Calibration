@@ -248,7 +248,8 @@ async function mountCommand(action, body = {}) {
         if (action === 'sample') message.textContent = '已记录。换一个姿态，停稳后再采。';
         if (action === 'next') message.textContent = '已进入独立验证组。请换一个未用于训练的姿态。';
         if (action === 'previous') message.textContent = '已返回训练组，原有训练和验证数据均已保留。';
-        if (action === 'finish') message.textContent = '数据已保存，相机和 IMU 预览正在退出。';
+        if (action === 'finish') message.textContent = data.has_data
+            ? '数据已保存，相机和 IMU 预览正在退出。' : '本次未采样，正在退出预览。';
         if (action === 'solve') message.textContent = data.result.method === 'static_accelerometer_gravity'
             ? '已保存安装旋转和完整采样报告。' : data.result.passed
                 ? '已应用安装旋转。' : '未应用此解，请查看报告和留出姿态误差。';

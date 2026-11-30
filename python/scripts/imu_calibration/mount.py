@@ -217,7 +217,8 @@ class MountSession:
             return {"training": training, "validation": len(self.samples) - training,
                     "min_training": MIN_TRAIN, "min_validation": MIN_VALIDATION,
                     "tip_available": self.tip_offset is not None, "phase": self.phase,
-                    "finished": self.finished, "solve_error": self.solve_error, "resumed": self.resumed,
+                    "finished": self.finished, "has_data": bool(self.samples or self.attempts),
+                    "solve_error": self.solve_error, "resumed": self.resumed,
                     "report_path": str(self.report_path) if self.report_path else None,
                     "result": ({key: self.result[key] for key in (
                         "method", "passed", "validation", "single_pose_validation", "limits_deg",
@@ -236,7 +237,7 @@ class MountSession:
             return self._report()
 
     def _save(self):
-        if self.report_path is not None:
+        if self.report_path is not None and (self.samples or self.attempts):
             self.report_path.parent.mkdir(parents=True, exist_ok=True)
             with self.report_path.with_suffix(".tmp").open("w", encoding="utf-8") as output:
                 json.dump(self._report(), output, ensure_ascii=False, allow_nan=False)
