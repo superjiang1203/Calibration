@@ -426,7 +426,7 @@ def main():
     report_path = args.mount_output.resolve() / f"imu_mount_{time.time_ns()}.json"
     mount = MountSession(calibration_sha, tip_offset, geometry_bytes.decode("utf-8"), report_path)
     camera_preferences = photometry_path(args.camera, args.settings_root, scope="imu")
-    mount_commands = ("/imu/mount/sample", "/imu/mount/solve", "/imu/mount/reset", "/imu/mount/next")
+    mount_commands = {f"/imu/mount/{action}" for action in ("sample", "solve", "reset", "next", "previous", "finish")}
     mount_actions = threading.Lock()
     points = {
         int(mid): np.array(q, np.float64)
@@ -680,11 +680,19 @@ def main():
                         raise ValueError("请求体超出允许大小")
                     packet = json.loads(self.rfile.read(length) or b"{}")
                     with mount_actions:
-                        if self.path == "/imu/mount/reset":
+                        if stop.is_set():
+                            raise ValueError("本次标定已退出。")
+                        if self.path == "/imu/mount/finish":
+                            mount.finish()
+                            print(f"Results: {mount.report_path}", flush=True)
+                            stop.set()
+                        elif self.path == "/imu/mount/reset":
                             mount.reset()
                             imu_state.reset()
                         elif self.path == "/imu/mount/next":
                             mount.next_group()
+                        elif self.path == "/imu/mount/previous":
+                            mount.previous_group()
                         else:
                             with lock:
                                 if not active.is_set() or not shared["camera_open"]:

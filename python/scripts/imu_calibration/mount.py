@@ -177,6 +177,8 @@ class MountSession:
         self.report_path = report_path
         self.attempts = []
         self.phase = "train"
+        self.solve_error = None
+        self.finished = False
 
     def observe(self, captured, visual, imu):
         # A rejected frame interrupts the stationary window.
@@ -193,6 +195,7 @@ class MountSession:
             return {"training": training, "validation": len(self.samples) - training,
                     "min_training": MIN_TRAIN, "min_validation": MIN_VALIDATION,
                     "tip_available": self.tip_offset is not None, "phase": self.phase,
+                    "finished": self.finished, "solve_error": self.solve_error,
                     "report_path": str(self.report_path) if self.report_path else None,
                     "result": ({key: self.result[key] for key in (
                         "method", "passed", "validation", "single_pose_validation", "limits_deg",
@@ -204,7 +207,7 @@ class MountSession:
         return {"schema_version": 2, "geometry_sha256": self.geometry_sha256,
                 "geometry": self.geometry, "tip_offset_mm": self.tip_offset,
                 "samples": list(self.samples), "attempts": list(self.attempts), "phase": self.phase,
-                "calibration": self.result}
+                "calibration": self.result, "solve_error": self.solve_error, "finished": self.finished}
 
     def export(self):
         with self.lock:
@@ -222,6 +225,8 @@ class MountSession:
             self.recent.clear()
             self.samples.clear()
             self.result = None
+            self.solve_error = None
+            self.finished = False
             self.attempts.clear()
             self.phase = "train"
             if self.report_path is not None and self.report_path.exists():
@@ -233,9 +238,32 @@ class MountSession:
                 raise ValueError("已在验证组。")
             if sum(row["split"] == "train" for row in self.samples) < MIN_TRAIN:
                 raise ValueError(f"训练组至少需要 {MIN_TRAIN} 个姿态。")
-            self.phase = "validation"
-            self.recent.clear()
+            self._change_phase("validation")
+
+    def previous_group(self):
+        with self.lock:
+            if self.phase != "validation":
+                raise ValueError("已在训练组。")
+            self._change_phase("train")
+
+    def _change_phase(self, phase):
+        previous = self.phase
+        self.phase = phase
+        try:
             self._save()
+        except OSError:
+            self.phase = previous
+            raise
+        self.recent.clear()
+
+    def finish(self):
+        with self.lock:
+            self.finished = True
+            try:
+                self._save()
+            except OSError:
+                self.finished = False
+                raise
 
     def capture(self, split, source, camera_epoch, imu_history, save_frame=None):
         now = time.monotonic()
@@ -342,13 +370,21 @@ class MountSession:
         })
         attempt["accepted"] = True
         self.result = None
+        self.solve_error = None
 
     def solve(self, camera_epoch):
         with self.lock:
             if self.samples and self.samples[0]["camera_epoch"] != camera_epoch:
                 raise ValueError("相机已重新连接，请清空采样后重新开始。")
             gravity = self.samples and self.samples[0]["source"] == "rion_imu406"
-            result = solve_gravity(self.samples) if gravity else solve_mount(self.samples, self.tip_offset)
+            try:
+                result = solve_gravity(self.samples) if gravity else solve_mount(self.samples, self.tip_offset)
+            except ValueError as error:
+                self.result = None
+                self.solve_error = str(error)
+                self._save()
+                raise
+            self.solve_error = None
             self.result = dict(result, schema_version=2, geometry_sha256=self.geometry_sha256,
                                source=self.samples[0]["source"], tip_offset_mm=self.tip_offset,
                                reference_revision=self.samples[0]["reference_revision"])

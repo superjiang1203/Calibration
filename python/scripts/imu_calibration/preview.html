@@ -37,7 +37,9 @@ input[type=number]{width:7em}
 <p>保持相机固定。绕不同轴倾斜、滚转靶标，画面中保留至少两个非共面码，停稳约 1 秒后采样。</p>
 <p><button id="mountSample" onclick="mountCommand('sample',{split:mountPhase})" disabled>采集训练姿态（空格）</button>
 <button id="mountNext" onclick="mountCommand('next')" disabled>下一组：独立验证（N）</button>
+<button id="mountPrevious" onclick="mountCommand('previous')" hidden disabled>返回训练组</button>
 <button id="mountSolve" onclick="mountCommand('solve')" disabled>求解并验证</button>
+<button id="mountFinish" onclick="mountCommand('finish')">保存数据并退出标定</button>
 <button id="mountReset" onclick="mountCommand('reset')" disabled>清空采样</button>
 <a href="/imu/mount/report" download>下载标定报告</a></p>
 <p id="mountStatus" role="status"></p><p id="mountMessage" role="status"></p>
@@ -71,6 +73,7 @@ let mountCanSolve = false;
 let mountHasSamples = false;
 let mountPhase = 'train';
 let mountCanAdvance = false;
+let mountFinished = false;
 bindCaptureShortcuts(document.getElementById('mountSample'), document.getElementById('mountNext'));
 
 function updateCameraControls() {
@@ -78,12 +81,16 @@ function updateCameraControls() {
     document.getElementById('connectCamera').disabled = settingLocked || cameraCommandPending || acquisitionRequested;
     document.getElementById('disconnectCamera').disabled = settingLocked || cameraCommandPending || !acquisitionRequested;
     for (const control of document.querySelectorAll('.imu-options button, .imu-options select')) control.disabled = settingLocked;
-    const canCapture = mountCameraOpen && !mountBusy && !settingLocked && !cameraCommandPending;
+    const canEdit = !mountFinished && !mountBusy && !settingLocked && !cameraCommandPending;
+    const canCapture = mountCameraOpen && canEdit;
     document.getElementById('mountSample').disabled = !canCapture;
     document.getElementById('mountNext').hidden = mountPhase === 'validation';
     document.getElementById('mountNext').disabled = !canCapture || !mountCanAdvance;
+    document.getElementById('mountPrevious').hidden = mountPhase !== 'validation';
+    document.getElementById('mountPrevious').disabled = !canEdit;
+    document.getElementById('mountFinish').disabled = !canEdit;
     document.getElementById('mountSolve').disabled = !canCapture || !mountCanSolve;
-    document.getElementById('mountReset').disabled = !mountHasSamples || mountBusy || settingLocked;
+    document.getElementById('mountReset').disabled = !mountHasSamples || !canEdit;
     if (settingLocked) {
         for (const key of ['exposure_us', 'gain']) document.getElementById(key).disabled = true;
     }
@@ -187,6 +194,7 @@ async function command(path, body = {}) {
 }
 
 function showMount(s) {
+    mountFinished = Boolean(s.finished);
     mountPhase = s.phase;
     mountCanAdvance = mountPhase === 'train' && s.training >= s.min_training;
     mountCanSolve = mountPhase === 'validation' && s.validation >= s.min_validation;
@@ -218,7 +226,7 @@ function showMount(s) {
     const bound = checks?.validation.tip_rotation_bound_mm;
     document.getElementById('mountStatus').textContent = checks
         ? `${count} · ${checks.passed ? '静态验收通过' : '静态验收未通过'} · 角度 RMS ${errors.rms.toFixed(3)}°，最大 ${errors.max.toFixed(3)}°（限值 ${checks.limits_deg.rms}° / ${checks.limits_deg.max}°）· 单姿态对齐 RMS ${checks.single_pose_validation.rotation_error_deg.rms.toFixed(3)}°`
-        : count;
+        : (s.solve_error ? `${count} · ${s.solve_error}` : count);
     document.getElementById('mountTip').textContent = s.tip_available
         ? (tips ? `验证末端差异 RMS ${tips.rms.toFixed(3)} mm。末端旋转误差上界 RMS ${bound?.rms.toFixed(3) ?? '—'} mm，最大 ${bound?.max.toFixed(3) ?? '—'} mm（限值 ${checks.tip_rotation_bound_limits_mm.rms} / ${checks.tip_rotation_bound_limits_mm.max} mm）。` : '蓝圈为视觉末端，黄十字为 IMU 旋转预测末端。')
         : '当前 YAML 缺少已验收的末端偏移。仍可求解并下载角度报告，自动应用需要通过末端验收。';
@@ -239,6 +247,8 @@ async function mountCommand(action, body = {}) {
         showMount(data);
         if (action === 'sample') message.textContent = '已记录。换一个姿态，停稳后再采。';
         if (action === 'next') message.textContent = '已进入独立验证组。请换一个未用于训练的姿态。';
+        if (action === 'previous') message.textContent = '已返回训练组，原有训练和验证数据均已保留。';
+        if (action === 'finish') message.textContent = '数据已保存，相机和 IMU 预览正在退出。';
         if (action === 'solve') message.textContent = data.result.method === 'static_accelerometer_gravity'
             ? '已保存安装旋转和完整采样报告。' : data.result.passed
                 ? '已应用安装旋转。' : '未应用此解，请查看报告和留出姿态误差。';

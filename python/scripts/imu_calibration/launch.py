@@ -276,7 +276,17 @@ def main():
             if not args.no_browser:
                 webbrowser.open(url)
             while ssh.get_transport().is_active():
-                time.sleep(0.5)
+                time.sleep(1)
+                try:
+                    with opener.open(f"{url}/status", timeout=1):
+                        continue
+                except OSError:
+                    log = run_remote(ssh, "tail", "-n", "25", f"{directory}/preview.log")
+                    saved = next((line for line in reversed(log.splitlines())
+                                  if line.startswith("Results: ")), None)
+                    if saved:
+                        print(saved, flush=True)
+                        break
         except KeyboardInterrupt:
             pass
         finally:
