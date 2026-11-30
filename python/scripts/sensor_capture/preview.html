@@ -44,7 +44,7 @@ details { margin: 6px 0; }
     <p id="previewWait" role="status">等待连接相机…</p>
     <section id="primaryPreview" hidden><h3></h3><img id="preview" alt="标定相机预览"></section>
 </div>
-<details><summary>曝光和增益</summary><div id="cameraControls"></div><p id="settingFeedback" role="status"></p></details>
+<div id="cameraControls"></div><p id="settingFeedback" role="status"></p>
 <h2>相机日志</h2>
 <pre id="cameraLog" tabindex="0">等待连接相机…</pre>
 <script src="/image_zoom.js"></script>
@@ -242,7 +242,8 @@ function renderControls(settings, connected) {
                 const wrapper = document.createElement('label');
                 const input = document.createElement('input');
                 input.type = 'number';
-                wrapper.append(label + (field === 'exposure_us' ? ' 曝光（µs） ' : ' 增益（dB） '), input);
+                const unit = settings[label][field].unit;
+                wrapper.append(label + (field === 'exposure_us' ? ' 曝光（µs） ' : ` 增益（${unit || 'dB'}） `), input);
                 input.onchange = () => {
                     if (input.value !== '' && input.reportValidity()) control('settings', {label, field, value: input.valueAsNumber});
                 };
@@ -257,7 +258,7 @@ function renderControls(settings, connected) {
         const range = settings[label][field];
         input.min = range.min;
         input.max = range.max;
-        input.step = 'any';
+        input.step = range.unit === 'SDK' && range.step > 0 ? range.step : 'any';
         input.disabled = settingLocked();
         if (!settingLocal && document.activeElement !== input) input.value = range.cur;
     }

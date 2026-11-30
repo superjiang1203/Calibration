@@ -32,6 +32,12 @@ class VcameraSource(FrameSource):
     def metadata(self):
         return self.camera.metadata()
 
+    def live_settings(self):
+        return self.camera.live_settings()
+
+    def set_live_setting(self, key, value):
+        self.camera.set_live_setting(key, value)
+
     def close(self):
         self.camera.close()
 

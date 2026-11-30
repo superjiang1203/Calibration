@@ -34,7 +34,7 @@ COMMANDS = {
 PREVIEW_PROFILES = {"galaxy": "configs/cameras/galaxy.json",
                     "vcamera": "configs/cameras/vcamera_color.json"}
 PATH_FIELDS = {"preset", "session", "calibration_dir", "geometry", "intrinsics",
-               "frame", "camera_intrinsics", "factory_output", "imu_port"}
+               "frame", "camera_intrinsics", "factory_output", "imu_port", "camera", "imu_source", "marker_dictionary"}
 
 
 def launch_studio_browser(url, profile):
@@ -415,6 +415,7 @@ class Studio:
                     **os.environ,
                     "CALIBRATION_EMBEDDED": "1",
                     "CALIBRATION_CAPTURE_WEB": "1",
+                    "CALIBRATION_STUDIO_MODE": mode,
                     "PYTHONIOENCODING": "utf-8",
                 },
                 **group,

@@ -301,20 +301,50 @@ class VcameraCamera:
             self.info['gain_auto'] = False
         print(f'Vcamera: exposure/gain locked after {count} frames: {verified}', flush=True)
 
-    def _configure_gain(self):
-        requested = self.args.gain_sdk
+    def _gain_feature_name(self, controls):
+        prefix = f'{self.sensor_name}/'
+        configured = self.args.gain_feature
+        candidates = (configured,) if configured else ('DigitalGain', 'Gain', 'AnalogGain')
+        return next((prefix + name for name in candidates if prefix + name in controls), None)
+
+    def live_settings(self):
+        features = self._photometric_controls()
+        settings = {}
+        for key, name in (('exposure_us', f'{self.sensor_name}/ExposureTime'),
+                          ('gain', self._gain_feature_name(features))):
+            if name not in features:
+                continue
+            feature = features[name]
+            kind = feature.GetType()
+            if kind == self.sdk.FeatureType.Int64 and key == 'gain':
+                limits, status = feature.GetIntRange()
+            elif kind == self.sdk.FeatureType.Float64:
+                limits, status = feature.GetFloatRange()
+            else:
+                continue
+            if not status:
+                continue
+            value, status = feature.GetValue()
+            if status and math.isfinite(float(value)):
+                settings[key] = {'min': float(limits.minValue), 'max': float(limits.maxValue),
+                                 'cur': float(value), 'step': float(limits.step),
+                                 'unit': 'µs' if key == 'exposure_us' else 'SDK'}
+        return settings
+
+    def set_live_setting(self, key, value):
+        if not math.isfinite(value):
+            raise ValueError('Invalid camera setting')
+        setters = {'exposure_us': self._set_exposure, 'gain': self._configure_gain}
+        setters[key](value)
+
+    def _configure_gain(self, requested=None):
+        if requested is None:
+            requested = self.args.gain_sdk
         if requested is None:
             return
-        selected = self.args.gain_feature
-        if selected is None:
-            features, status = self.camera.GetAllFeatures()
-            self.check(status, 'query gain controls')
-            names = {item.GetName() for item in features}
-            selected = next((item for item in ('DigitalGain', 'Gain', 'AnalogGain')
-                             if f'{self.sensor_name}/{item}' in names), None)
-            if selected is None:
-                raise RuntimeError(f'Vcamera {self.sensor_name}: adjustable gain is unavailable')
-        name = f'{self.sensor_name}/{selected}'
+        name = self._gain_feature_name(self._photometric_controls())
+        if name is None:
+            raise RuntimeError(f'Vcamera {self.sensor_name}: adjustable gain is unavailable')
         feature, status = self.camera.GetFeature(name)
         self.check(status, f'get {name}; select a supported gain_feature for this model')
         kind = feature.GetType()

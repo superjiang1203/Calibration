@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import cv2
+from .galaxy_controls import photometry_path, restore_photometry, save_photometry
 
 
 def require_gui_support():
@@ -223,6 +224,7 @@ class CaptureView:
         if not self.web:
             if not adapters:
                 adapters.extend(opener())
+                self.restore_controls(adapters)
             return bool(adapters)
         try:
             action, payload = self.requests.get_nowait()
@@ -234,6 +236,7 @@ class CaptureView:
             self.log("正在初始化相机 SDK 并打开配置的设备…")
             try:
                 adapters.extend(opener())
+                self.restore_controls(adapters)
                 self.state = "connected"
                 self.log(f"相机已打开，等待首帧（{time.monotonic() - started:.2f} 秒）")
                 self.refresh_controls(adapters)
@@ -285,7 +288,9 @@ class CaptureView:
             if action == "/connect" and current is None:
                 self.device_states[key] = "connecting"
                 try:
-                    adapters.extend(open_sources(sensors))
+                    opened = open_sources(sensors)
+                    adapters.extend(opened)
+                    self.restore_controls(opened)
                     self.device_states[key] = "connected"
                     self.log(f"{key} 已连接，等待首帧。")
                 except Exception as error:
@@ -318,9 +323,10 @@ class CaptureView:
             label, field = payload["label"], payload["field"]
             if field not in ("exposure_us", "gain") or label not in self.controls:
                 raise ValueError("此设备或参数不支持实时调节")
-            adapter = next(adapter for adapter, group in adapters if group[0]["label"] == label)
+            adapter, group = next((adapter, group) for adapter, group in adapters if group[0]["label"] == label)
             adapter.set_live_setting(field, float(payload["value"]))
             self.refresh_controls(adapters)
+            self.save_controls(self.control_path(group[0]), self.controls[label])
             self.log(f"{label} {field} 回读值：{self.controls[label][field]['cur']}")
         except Exception as error:
             self.log(f"修改相机参数失败：{error}")
@@ -329,6 +335,27 @@ class CaptureView:
         else:
             self.settings_pending = False
             result.set_result(self.controls)
+
+    def control_path(self, sensor):
+        return photometry_path(f"{sensor['sensor_type']}/{sensor.get('stream', '')}/{sensor['label']}")
+
+    def save_controls(self, path, settings):
+        try:
+            save_photometry(path, settings)
+        except OSError as error:
+            self.log(f"保存曝光和增益失败：{error}")
+
+    def restore_controls(self, adapters):
+        for adapter, group in adapters:
+            if not hasattr(adapter, "live_settings"):
+                continue
+            path = self.control_path(group[0])
+            try:
+                settings = restore_photometry(path, adapter.live_settings, adapter.set_live_setting, self.log)
+                if not path.exists():
+                    self.save_controls(path, settings)
+            except Exception as error:
+                self.log(f"恢复相机参数失败：{error}")
 
     def refresh_controls(self, adapters):
         controls = {}

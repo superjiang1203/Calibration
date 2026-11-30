@@ -232,6 +232,8 @@ def main():
                     *remote_imu,
                     "--mount-output",
                     mount_output,
+                    "--settings-root",
+                    project_dir,
                     "--host",
                     "127.0.0.1",
                     "--port",

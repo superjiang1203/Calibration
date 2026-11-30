@@ -209,6 +209,7 @@ def run_calibration(args, root, command_args, *, script=None, module=None):
                         f"CALIBRATION_PROJECT_ROOT={project}",
                         "CALIBRATION_CAPTURE_WEB=1",
                         f"CALIBRATION_EMBEDDED={os.environ.get('CALIBRATION_EMBEDDED', '0')}",
+                        f"CALIBRATION_STUDIO_MODE={os.environ.get('CALIBRATION_STUDIO_MODE', '')}",
                         "PYTHONIOENCODING=utf-8",
                         python,
                         "-u",

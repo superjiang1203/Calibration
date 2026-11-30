@@ -31,6 +31,9 @@ from ..sensor_capture.galaxy_controls import (
     CAMERA_SETTINGS,
     apply_camera_setting,
     camera_settings,
+    photometry_path,
+    restore_photometry,
+    save_photometry,
 )
 from .attitude import ImuState, project_imu_axes
 from .mount import MountSession
@@ -400,6 +403,7 @@ def main():
     parser.add_argument("--imu-address", type=int, default=0)
     parser.add_argument("--imu-bridge")
     parser.add_argument("--mount-output", type=Path, default=Path("output/imu_mount"))
+    parser.add_argument("--settings-root", type=Path)
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8788)
     parser.add_argument("--exposure-us", type=float, default=None)
@@ -421,6 +425,7 @@ def main():
             tip_offset = tip.tolist()
     report_path = args.mount_output.resolve() / f"imu_mount_{time.time_ns()}.json"
     mount = MountSession(calibration_sha, tip_offset, geometry_bytes.decode("utf-8"), report_path)
+    camera_preferences = photometry_path(args.camera, args.settings_root, scope="imu")
     mount_commands = ("/imu/mount/sample", "/imu/mount/solve", "/imu/mount/reset", "/imu/mount/next")
     mount_actions = threading.Lock()
     points = {
@@ -899,6 +904,7 @@ def main():
                     camera = VcameraCamera(
                         stream="color",
                         exposure_us=args.exposure_us,
+                        gain_sdk=args.gain,
                         exposure_mode="preserve" if args.exposure_us is None else "manual",
                     )
                     camera.open()
@@ -911,11 +917,8 @@ def main():
                     camera_log(f"已读取 Vcamera SDK 出厂内参：{size[0]} × {size[1]}。")
                     read_frame = camera.read
 
-                    def read_settings():
-                        return {}
-
-                    def set_setting(_key, _value):
-                        raise ValueError("当前 Vcamera 预览不支持实时修改参数")
+                    read_settings = camera.live_settings
+                    set_setting = camera.set_live_setting
                 elif os.name == "nt":
                     from ..sensor_capture.galaxy import GxipyGalaxySource
 
@@ -980,7 +983,15 @@ def main():
 
                 if not active.is_set():
                     continue
-                settings = read_settings()
+                overrides = {key for key, value in (("exposure_us", args.exposure_us), ("gain", args.gain))
+                             if value is not None}
+                try:
+                    settings = restore_photometry(camera_preferences, read_settings, set_setting, camera_log, overrides)
+                    if not camera_preferences.exists():
+                        save_photometry(camera_preferences, settings)
+                except Exception as error:
+                    camera_log(f"读取或恢复相机曝光和增益失败：{error}")
+                    settings = {}
                 with lock:
                     shared.update(camera_open=True, camera_settings=settings)
                     shared["camera_epoch"] += 1
@@ -997,6 +1008,10 @@ def main():
                                 settings = read_settings()
                                 with lock:
                                     shared["camera_settings"] = settings
+                                try:
+                                    save_photometry(camera_preferences, settings)
+                                except OSError as error:
+                                    camera_log(f"保存曝光和增益失败：{error}")
                             except Exception as error:
                                 setting_pending.clear()
                                 result.set_exception(error)

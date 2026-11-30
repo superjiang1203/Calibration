@@ -20,10 +20,10 @@ input[type=number]{width:7em}
 <p><button id="connectCamera" onclick="cameraCommand('/start')">连接相机</button><button id="disconnectCamera" onclick="cameraCommand('/stop')" disabled>断开相机</button> <span id="cameraState"></span></p>
 <p id="cameraCommandStatus" role="status"></p>
 <p id="previewConnectionStatus" class="warn" role="status" hidden></p>
-<details><summary>曝光、增益和相机日志</summary><p><label>曝光（µs） <input type="number" id="exposure_us" step="any" disabled onchange="setCamera(this)" onkeydown="applyOnEnter(event)"></label>
-<label>增益 <input type="number" id="gain" step="any" disabled onchange="setCamera(this)" onkeydown="applyOnEnter(event)"></label>
+<p><label>曝光（µs） <input type="number" id="exposure_us" step="any" disabled onchange="setCamera(this)" onkeydown="applyOnEnter(event)"></label>
+<label><span id="gainLabel">增益</span> <input type="number" id="gain" step="any" disabled onchange="setCamera(this)" onkeydown="applyOnEnter(event)"></label>
 <span id="settingStatus" role="status"></span></p>
-<small>输入数值后按 Enter 或移出输入框应用。</small>
+<small>输入数值后按 Enter 或移出输入框应用。</small><details><summary>相机日志</summary>
 <pre id="cameraLog" tabindex="0" style="max-height:10rem;overflow:auto;background:#101923;padding:8px">等待连接相机…</pre></details></section>
 <section class="panel"><h3>IMU 三维姿态</h3><canvas id="attitude" width="440" height="280"></canvas>
 <p id="imuText" role="status"></p></section>
@@ -123,6 +123,7 @@ const cameraStates = {
 };
 
 function showCameraSettings(settings) {
+    document.getElementById('gainLabel').textContent = settings.gain?.unit ? `增益（${settings.gain.unit}）` : '增益';
     for (const key of ['exposure_us', 'gain']) {
         const input = document.getElementById(key),
             setting = settings[key];
@@ -133,6 +134,7 @@ function showCameraSettings(settings) {
         }
         input.min = setting.min;
         input.max = setting.max;
+        input.step = setting.unit === 'SDK' && setting.step > 0 ? setting.step : 'any';
         input.title = `${setting.min}–${setting.max} ${setting.unit}`;
         if (document.activeElement !== input) input.value = setting.cur;
     }

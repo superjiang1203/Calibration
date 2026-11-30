@@ -236,6 +236,7 @@ function renderPanel() {
         }
         field.addEventListener('input', () => {
             values[selected][key] = field.value;
+            if (isSelect) saveRecentPath(selected, key, field.value);
             if (selected === 'marker' && key === 'session') markerSessionEdited = true;
             if (key === 'imu_source' || key === 'marker_dictionary') {
                 renderPanel();
@@ -245,6 +246,7 @@ function renderPanel() {
                 if (selected === 'intrinsics') {
                     values[selected].preset = field.value === 'vcamera'
                         ? 'configs/cameras/vcamera_color.json' : galaxyIntrinsicsPreset;
+                    saveRecentPath(selected, 'preset', values[selected].preset);
                 }
                 renderPanel();
                 return;
