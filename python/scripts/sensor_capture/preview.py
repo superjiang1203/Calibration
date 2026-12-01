@@ -32,6 +32,9 @@ class CaptureView:
         self.images = {}
         self.image_scales = {}
         self.frames = {}
+        self.tip_roi_enabled = False
+        self.tip_roi = None
+        self.tip_roi_frame = (None, "no_pose", None)
         self.published = 0.0
         self.next_preview = 0.0
         self.preview_timing = None
@@ -86,6 +89,7 @@ class CaptureView:
 
             def do_GET(self):
                 revision = None
+                tip = None
                 if self.path == "/":
                     content, kind = page, "text/html; charset=utf-8"
                 elif self.path == "/image_zoom.js":
@@ -95,7 +99,9 @@ class CaptureView:
                     name = query.get("camera", [None])[0]
                     with view.lock:
                         frames, revision = view.frames, str(view.published)
-                    content = frames.get(name) if name is not None else next(iter(frames.values()), None)
+                        if query.get("roi") == ["tip"]:
+                            tip = view.tip_roi_frame if frames else (None, "no_pose", None)
+                    content = tip[0] if tip else (frames.get(name) if name is not None else next(iter(frames.values()), None))
                     if query.get("after", [None])[0] == revision:
                         content = None
                     kind = "image/jpeg"
@@ -113,6 +119,7 @@ class CaptureView:
                             camera_slots=view.camera_slots,
                             frame_revision=view.published,
                             preview_timing=view.preview_timing,
+                            tip_roi_enabled=view.tip_roi_enabled,
                             group=view.group_status,
                             marker_distances=view.marker_distances,
                             marker_save_feedback=view.marker_save_feedback,
@@ -134,6 +141,10 @@ class CaptureView:
                 self.send_header("Cache-Control", "no-store")
                 if revision is not None:
                     self.send_header("X-Frame-Revision", revision)
+                if tip is not None:
+                    self.send_header("X-Tip-State", tip[1])
+                    if tip[2] is not None:
+                        self.send_header("X-Tip-Distance-Px", f"{tip[2]:.3f}")
                 self.end_headers()
                 if content:
                     self.wfile.write(content)
@@ -494,8 +505,18 @@ class CaptureView:
                     frames[name] = jpeg.tobytes()
             if frames:
                 first_preview = not self.frames
+                tip_frame = (None, "no_pose", None)
+                if self.tip_roi is not None:
+                    roi, state, distance = self.tip_roi
+                    if roi is not None:
+                        ok, jpeg = cv2.imencode(".jpg", roi)
+                        if ok:
+                            tip_frame = (jpeg.tobytes(), state, distance)
+                    else:
+                        tip_frame = (None, state, distance)
                 with self.lock:
                     self.frames, self.published = frames, now
+                    self.tip_roi_frame = tip_frame
                 if first_preview:
                     self.log("已收到首张预览图")
         if self.save.is_set():

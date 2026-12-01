@@ -7,6 +7,7 @@ import yaml
 from ..imu_calibration.preview import estimate_pose
 from .checkerboard import black_border_corners
 from .marker_io import create_detector, detect_gray, detection_gray, load_camera
+from .tip_roi import make_tip_roi
 
 
 DIRECT_DICTIONARIES = ("DICT_APRILTAG_36h11", "DICT_ARUCO_ORIGINAL") + tuple(
@@ -69,8 +70,10 @@ class LiveTracking:
         self.camera = load_camera(intrinsics) if intrinsics else None
         self.uses_yaml = intrinsics is not None
         self.adapter = None
+        self.tip_roi = (None, "no_pose", None)
 
     def overlay(self, image, preview, adapter):
+        self.tip_roi = (None, "no_pose", None)
         if not self.uses_yaml and self.adapter is not adapter:
             factory = adapter.metadata().get("sdk_intrinsics")
             if not factory:
@@ -147,7 +150,9 @@ class LiveTracking:
                 else:
                     xyz = rotation @ self.tip + t.ravel()
                     if xyz[2] > 0:
-                        xy = project(self.tip.reshape(1, 3))[0] * scale
+                        projected = project(self.tip.reshape(1, 3))[0]
+                        self.tip_roi = make_tip_roi(image, projected)
+                        xy = projected * scale
                         if np.all(xy >= 0) and np.all(xy < display.shape[1::-1]):
                             cv2.drawMarker(display, tuple(np.rint(xy).astype(int)), (30, 90, 255),
                                            cv2.MARKER_CROSS, 24, 2, cv2.LINE_AA)

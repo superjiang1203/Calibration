@@ -49,6 +49,7 @@ def _capture_session(config, session_path, view):
     view.pair_ready = False
     failed = []
     tracking = config.get('live_tracking')
+    view.tip_roi_enabled = getattr(tracking, 'tip', None) is not None
     tracking_error = None
     arrivals = deque()
     preview_only = config['mode'] == 'camera_preview'
@@ -75,6 +76,7 @@ def _capture_session(config, session_path, view):
                 continue
             images, timestamps, synchronized = read_sources(
                 adapters, settings['timeout_ms'], on_error=on_read_error if view.web else None)
+            view.tip_roi = None
             received = time.monotonic()
             if not images:
                 arrivals.clear()
@@ -123,6 +125,8 @@ def _capture_session(config, session_path, view):
                         tracking_started = time.monotonic()
                         try:
                             preview = tracking.overlay(image, preview, adapters[0][0])
+                            if view.tip_roi_enabled:
+                                view.tip_roi = tracking.tip_roi
                             tracking_error = None
                             tracking_ms = (time.monotonic() - tracking_started) * 1000
                         except (ValueError, KeyError, RuntimeError, cv2.error) as error:
