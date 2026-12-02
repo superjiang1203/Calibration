@@ -38,6 +38,7 @@ class CaptureView:
         self.published = 0.0
         self.next_preview = 0.0
         self.preview_timing = None
+        self.imu_alignment = None
         self.save = Event()
         self.video_requested = Event()
         self.video_directory = None
@@ -119,6 +120,7 @@ class CaptureView:
                             camera_slots=view.camera_slots,
                             frame_revision=view.published,
                             preview_timing=view.preview_timing,
+                            imu_alignment=view.imu_alignment,
                             tip_roi_enabled=view.tip_roi_enabled,
                             group=view.group_status,
                             marker_distances=view.marker_distances,

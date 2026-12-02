@@ -81,14 +81,14 @@ def select_port(requested, ports):
     raise ValueError("未检测到 USB 串口，请连接 IMU406 的 USB 转串口适配器")
 
 
-def read_stream(device, address, status, *, clock=time.monotonic):
+def read_stream(device, address, status, *, clock=time.monotonic, stop=None):
     decoder = FrameDecoder(address)
     request = bytes((0x68, 4, address, 4, (8 + address) & 0xFF))
     last_frame = clock()
     next_poll = last_frame + 0.5
     next_status = last_frame + 1
     polling = False
-    while True:
+    while stop is None or not stop():
         data = device.read(min(2048, device.in_waiting or 1))
         now = clock()
         for packet in decoder.feed(data):
@@ -106,38 +106,40 @@ def read_stream(device, address, status, *, clock=time.monotonic):
             next_status = now + 1
 
 
-def main():
+def receive(port, baud, address, feed, stopping):
     import serial
     from serial.tools import list_ports
+
+    current = None
+
+    def status(state, message):
+        nonlocal current
+        if (state, message) != current:
+            current = (state, message)
+            feed({"type": "rion_status", "state": state, "message": message})
+
+    while not stopping.is_set():
+        try:
+            device_name = select_port(port, list_ports.comports())
+            with serial.Serial(device_name, baud, timeout=0.02, write_timeout=0.2) as device:
+                status("waiting", f"{device_name} 已打开，等待 IMU406 数据")
+                for packet in read_stream(device, address, status, stop=stopping.is_set):
+                    status("receiving", f"{device_name} 正在接收 IMU406 数据")
+                    feed(packet)
+        except (ValueError, OSError) as error:
+            status("disconnected", str(error))
+            stopping.wait(1)
+
+
+def main():
+    from threading import Event
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", default="auto")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--address", type=int, choices=range(255), default=0, metavar="0–254")
     args = parser.parse_args()
-    previous = None
-    last_status = 0.0
-
-    def status(state, message):
-        nonlocal previous, last_status
-        current = (state, message)
-        now = time.monotonic()
-        if current != previous or (state != "receiving" and now - last_status >= 1):
-            print(json.dumps({"type": "rion_status", "state": state, "message": message}), flush=True)
-            previous = current
-            last_status = now
-
-    while True:
-        try:
-            port = select_port(args.port, list_ports.comports())
-            with serial.Serial(port, args.baud, timeout=0.02, write_timeout=0.2) as device:
-                status("waiting", f"{port} 已打开，等待 IMU406 数据")
-                for packet in read_stream(device, args.address, status):
-                    status("receiving", f"{port} 正在接收 IMU406 数据")
-                    print(json.dumps(packet), flush=True)
-        except (ValueError, OSError, serial.SerialException) as error:
-            status("disconnected", str(error))
-            time.sleep(1)
+    receive(args.port, args.baud, args.address, lambda packet: print(json.dumps(packet), flush=True), Event())
 
 
 if __name__ == "__main__":

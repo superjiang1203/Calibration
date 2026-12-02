@@ -11,7 +11,7 @@ cmake --build output/imu_attitude/build --config Release --target imu_attitude_b
 
 C++ 桥接程序通过 `steerable_instrument_driver` 订阅 ICM42670 和 JY931。瑞芬 IMU406 使用串口读取。H5 通过 SSE 接收姿态。图像上的虚线坐标轴以所选几何 YAML 的参考原点为起点，独立于相机帧率刷新。
 
-四元数采用 WXYZ 顺序，欧拉角满足 `R = Rz(yaw) Ry(pitch) Rx(roll)`。单次显示对齐需要至少两个可见 marker 和有效的 IMU 样本。它假设安装轴一致，保存 `A = R_camera_marker(t0) R_imu(t0)^T`，随后显示 `A R_imu(t)`。
+四元数采用 WXYZ 顺序，欧拉角满足 `R = Rz(yaw) Ry(pitch) Rx(roll)`。瑞芬 IMU406 安装标定通过后默认启用倾斜辅助，使用停稳加速度和视觉航向，无需开机 Yaw 对齐。选「对齐完整 IMU 姿态」时，采集连续 5 秒停稳数据，再用至少两个 Marker 的同期视觉姿态建立开机参考。令 `S = R_marker_from_imu`、`V0 = R_camera_from_marker(t0)`、`I0 = R_world_from_imu(t0)`，则本次参考对齐量为 `A = V0 S I0^T`，实时姿态为 `A I(t) S^T`。该对齐保存在内存中。ICM42670 和 JY931 保留单次显示对齐入口。
 
 ## 安装旋转标定
 
@@ -19,7 +19,7 @@ C++ 桥接程序通过 `steerable_instrument_driver` 订阅 ICM42670 和 JY931�
 
 验证组可通过「返回训练组」补采，再点「下一组」回到验证。已有样本保留原来的训练或验证用途。「保存数据并退出标定」会保存现有采样、验收结果或求解失败原因，然后退出预览。
 
-每次显式采样都将窗口内的视觉角点、位姿、筛选原因、相机内参与畸变、IMU 三轴加速度和角速度、原始瑞芬串口报文、时间戳、配对时间差以及几何 YAML 写入执行主机的 `data/imu_mount_<时间戳>/imu_mount_report.json`。有匹配图像时，每次采样另存一张原分辨率 PNG，并把它的序号和路径写入报告。报告记录接受和拒绝的采样，可从预览下载 JSON。
+每次显式采样都将窗口内的视觉角点、位姿、筛选原因、相机内参与畸变、IMU 三轴加速度和角速度、原始瑞芬串口报文、时间戳、配对时间差以及几何 YAML 写入执行主机的 `data/imu_mount_<时间戳>/IMU_rotation.json`。有匹配图像时，每次采样另存一张原分辨率 PNG，并把它的序号和路径写入报告。报告记录接受和拒绝的采样，可从预览下载 JSON。
 
 重新打开 Studio 时，选择瑞芬 IMU406，在「续采目录或报告」填写执行主机上的会话目录，也可以直接填写旧版 `output/imu_mount/` 中的报告 JSON。续采回到训练组，原验证样本继续留出。保持相机朝向、内参和 IMU 安装关系一致。程序会核对几何 YAML 和已记录的相机类型，物理摆位需由操作人确认。留空或清空采样会另开会话。
 

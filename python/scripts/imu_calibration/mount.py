@@ -9,6 +9,7 @@ from threading import Lock
 import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
+from .report_path import LEGACY_REPORT_NAME, REPORT_NAME
 
 
 MIN_TRAIN = 8
@@ -52,9 +53,12 @@ def fit_gravity(rows):
         raise ValueError("重力方向安装标定未收敛。")
     rotation = Rotation.from_rotvec(result.x[:3])
     up = result.x[3:] / np.linalg.norm(result.x[3:])
-    rotations = vision @ rotation.as_matrix()
-    projected = (np.eye(3) - np.outer(up, up)) @ (rotations[1:] - rotations[0])
-    singular = np.linalg.svd(projected.reshape(-1, 3), compute_uv=False)
+    # Right perturbation of S gives d(V_i S u_i)/dδ = -V_i S [u_i]×.
+    # Center the Jacobians to eliminate the shared, unknown camera up direction.
+    cross_columns = np.cross(imu_up[:, :, None], np.eye(3)[None, :, :], axisa=1, axisb=1, axisc=1)
+    jacobian = -(vision @ rotation.as_matrix() @ cross_columns)
+    tangent_jacobian = (np.eye(3) - np.outer(up, up)) @ (jacobian - jacobian.mean(axis=0))
+    singular = np.linalg.svd(tangent_jacobian.reshape(-1, 3), compute_uv=False)
     if singular[-1] < max(0.05 * singular[0], 1e-6):
         raise ValueError("重力方向约束退化，请补采不同轴向的倾斜姿态。")
     return rotation, up, singular
@@ -256,8 +260,8 @@ class MountSession:
             self.phase = "train"
             if self.report_path is not None and self.report_path.exists():
                 parent = self.report_path.parent
-                root = parent.parent if self.report_path.name == "imu_mount_report.json" else parent
-                self.report_path = root / f"imu_mount_{time.time_ns()}" / "imu_mount_report.json"
+                root = parent.parent if self.report_path.name in (REPORT_NAME, LEGACY_REPORT_NAME) else parent
+                self.report_path = root / f"imu_mount_{time.time_ns()}" / REPORT_NAME
 
     def next_group(self):
         with self.lock:

@@ -34,7 +34,8 @@ COMMANDS = {
 PREVIEW_PROFILES = {"galaxy": "configs/cameras/galaxy.json",
                     "vcamera": "configs/cameras/vcamera_color.json"}
 PATH_FIELDS = {"preset", "session", "calibration_dir", "geometry", "intrinsics",
-               "frame", "camera_intrinsics", "factory_output", "imu_port", "camera", "imu_source", "marker_dictionary"}
+               "frame", "camera_intrinsics", "factory_output", "imu_port", "camera", "imu_source", "marker_dictionary",
+               "pivot_imu_mount", "tracking_imu_mount", "tracking_imu_mode"}
 
 
 def launch_studio_browser(url, profile):
@@ -262,7 +263,8 @@ class Studio:
 
     def start(self, mode, *, command=None, session=None, calibration_dir=None,
               preset=None, geometry=None, intrinsics=None, frame=None, camera=None,
-              camera_intrinsics=None, factory_output=None, imu_source=None, imu_port=None, marker_dictionary=None):
+              camera_intrinsics=None, factory_output=None, imu_source=None, imu_port=None, marker_dictionary=None,
+              pivot_imu_mount=None, tracking_imu_mount=None, tracking_imu_mode=None):
         with self.lock:
             if self.closing:
                 raise ValueError("工作台正在退出。")
@@ -273,7 +275,8 @@ class Studio:
             command = COMMANDS[mode][0] if command is None else command
             if command not in COMMANDS[mode]:
                 raise ValueError("该模式不支持此操作")
-            for path in (session, calibration_dir, preset, geometry, intrinsics, frame, camera_intrinsics, factory_output, imu_port):
+            for path in (session, calibration_dir, preset, geometry, intrinsics, frame, camera_intrinsics,
+                         factory_output, imu_port, pivot_imu_mount, tracking_imu_mount):
                 if path is not None and (not isinstance(path, str) or not path.strip() or any(c in path for c in "\0\r\n")):
                     raise ValueError("请输入有效路径")
             offline = command in ("calibrate", "verify", "detect")
@@ -294,8 +297,15 @@ class Studio:
                 raise ValueError("参数与当前模式不匹配")
             if mode == "pivot" and not geometry:
                 raise ValueError("请选择已经标定好的 Marker 几何 YAML。")
-            if mode != "imu" and (imu_source is not None or imu_port is not None):
-                raise ValueError("串口选项用于 IMU 预览。")
+            if tracking_imu_mount is not None and not (tracking and geometry and not marker_dictionary):
+                raise ValueError("IMU 辅助需要选择相机的几何识别与末端标定 YAML。")
+            if tracking_imu_mode is not None and (tracking_imu_mode not in ("tilt", "full") or not tracking_imu_mount):
+                raise ValueError("请选择有效的相机预览 IMU 模式和安装报告。")
+            if ((mode != "imu" and imu_source is not None)
+                    or (imu_port is not None and mode != "imu"
+                        and not (mode == "pivot" and pivot_imu_mount) and not tracking_imu_mount)
+                    or (pivot_imu_mount is not None and mode != "pivot")):
+                raise ValueError("串口选项用于 IMU 预览或已启用 IMU 辅助的竖轴定位。")
             if tracking and (bool(intrinsics) != (bool(geometry) and mode == "galaxy")):
                 raise ValueError("Galaxy 追踪需要几何 YAML 和内参 YAML。RGB 预览自动读取 SDK 内参。")
             if bool(frame) != (mode == "vcamera" and command == "frame"):
@@ -368,6 +378,10 @@ class Studio:
                     arguments.extend(("--tracking-geometry", geometry))
                     if intrinsics:
                         arguments.extend(("--tracking-intrinsics", intrinsics))
+                    if tracking_imu_mount:
+                        arguments.extend(("--tracking-imu-mount", tracking_imu_mount,
+                                          "--tracking-imu-port", imu_port or "auto",
+                                          "--tracking-imu-mode", tracking_imu_mode or "tilt"))
             elif mode == "vcamera":
                 entry = "python.scripts.calibrate"
                 arguments = ["inspect-vcamera", *location]
@@ -391,6 +405,9 @@ class Studio:
                     arguments.extend(("--calibration-dir", calibration_dir))
                 if mode == "pivot":
                     arguments.extend(("--pivot-geometry", geometry.strip()))
+                    if pivot_imu_mount:
+                        arguments.extend(("--pivot-imu-mount", pivot_imu_mount,
+                                          "--pivot-imu-port", imu_port or "auto"))
                 if capture_override:
                     arguments.extend(("--camera", camera))
                     if camera_intrinsics:
@@ -580,6 +597,7 @@ def main(argv=None):
                     if not isinstance(options, dict) or options.keys() - {
                         "command", "session", "calibration_dir", "preset", "geometry", "intrinsics", "frame",
                         "camera", "camera_intrinsics", "factory_output", "imu_source", "imu_port", "marker_dictionary",
+                        "pivot_imu_mount", "tracking_imu_mount", "tracking_imu_mode",
                     }:
                         raise ValueError("任务参数无效")
                     studio.start(self.path.removeprefix("/start/"), **options)

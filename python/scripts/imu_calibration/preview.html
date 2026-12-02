@@ -46,9 +46,10 @@ input[type=number]{width:7em}
 <small id="mountTip"></small><p><small id="mountReportPath"></small></p></section>
 <details class="panel imu-options"><summary>IMU 坐标设置</summary>
 <p><select id="source" onchange="command('/imu/reset',{source:this.value})"><option value="icm42670">ICM42670 EKF</option><option value="jy931">JY931</option><option value="rion_imu406" hidden disabled>瑞芬 IMU406</option></select>
-<button onclick="command('/imu/align')">将当前 IMU 姿态对齐视觉轴</button><button onclick="command('/imu/reset')">恢复原始姿态</button></p>
+<button id="imuTilt" onclick="command('/imu/align',{mode:'tilt'})" hidden>使用 IMU 倾斜与视觉航向</button>
+<button id="imuAlign" onclick="command('/imu/align',{mode:'full'})">对齐 IMU 与视觉</button><button onclick="command('/imu/reset')">恢复原始姿态</button></p>
 <p id="rate">测量实际姿态更新频率…</p><p class="warn" id="mode">等待 IMU 数据</p>
-<small>原始四元数按 WXYZ、主动旋转显示。欧拉角约定 R = Rz(yaw) Ry(pitch) Rx(roll)。单次对齐只让当前两套轴重合，假设安装轴一致；它不是安装外参标定，不能据此判断绝对姿态精度。相机和 IMU 未做硬件同步。IMU 数据超过 500 ms 会隐藏叠加轴。</small>
+<small>瑞芬 IMU406 倾斜模式使用停稳时的三轴加速度和视觉航向。完整姿态模式需要停稳 5 秒，再用同期视觉建立开机参考。两路数据按主机时间配对。</small>
 <p>绿：检测角点；红：几何投影；黄：残差。至少三个码时轮流留出一个完整码验证。</p>
 <p id="message" role="status"></p></details></main>
 <script src="/image_zoom.js"></script>
@@ -388,8 +389,8 @@ function cameraAxes(imu) {
             zp = anchor.zoom_projection;
         if (d.length !== 5 || (zoom && !zp)) continue;
 
-        function project(v, rotation = r) {
-            let p = t.map((a, i) => a + rotation[i].reduce((sum, x, j) => sum + x * v[j], 0));
+        function project(v, rotation = r, translation = anchor.imu_translation_mm || t) {
+            let p = translation.map((a, i) => a + rotation[i].reduce((sum, x, j) => sum + x * v[j], 0));
             if (p[2] <= 1) return null;
             let x = p[0] / p[2],
                 y = p[1] / p[2],
@@ -421,7 +422,7 @@ function cameraAxes(imu) {
             g.fillText((imu.display_mode === 'mount_calibration' ? 'M-' : 'I-') + 'XYZ'[i], ...end)
         });
         if (anchor.tip_offset_mm) {
-            const visualTip = project(anchor.tip_offset_mm, anchor.camera_from_marker);
+            const visualTip = project(anchor.tip_offset_mm, anchor.camera_from_marker, t);
             const imuTip = project(anchor.tip_offset_mm);
             g.lineWidth = 2;
             if (visualTip) {
@@ -502,7 +503,17 @@ function updateImu(imu) {
     const calibrated = imu.display_mode === 'mount_calibration';
     const sample = calibrated && p ? {...p, matrix: imu.display_matrix, fresh: Boolean(imu.display_matrix)} : p;
     widget(imu.connected ? sample : null, calibrated);
-    document.querySelector('#mode').textContent = calibrated ? '正在应用多姿态安装旋转标定'
+    const alignment = imu.startup_alignment;
+    document.querySelector('#imuTilt').hidden = imu.source !== 'rion_imu406';
+    document.querySelector('#imuAlign').textContent = imu.source === 'rion_imu406' ? '对齐完整 IMU 姿态（停稳 5 秒）' : '对齐 IMU 与视觉';
+    document.querySelector('#mode').textContent = alignment ? ({
+        waiting_imu: '开机对齐 · 等待 IMU 数据',
+        waiting_gravity: 'IMU 倾斜 · 请停稳并让 Marker 入镜，建立相机竖直方向',
+        stabilizing: `开机对齐 · 请保持静止 ${alignment.seconds.toFixed(1)} / 5.0 s`,
+        waiting_vision: '开机对齐 · 等待可靠的同期视觉姿态',
+        aligned: alignment.mode === 'tilt' ? 'IMU 倾斜 + 视觉航向 · 停稳且同期角点有效时显示'
+            : '开机参考已对齐 · 角点和 IMU 同期有效时显示辅助位姿'
+    })[alignment.phase] : calibrated ? '正在应用多姿态安装旋转标定'
         : imu.display_mode === 'single_pose_alignment' ? '单次姿态显示对齐' : '原始 IMU 姿态 · 尚未与相机配准';
     document.querySelector('#imuText').textContent = p ? `${imu.source} | ${p.fresh&&imu.connected?'有效':'过期 / 无效'} | 样本年龄 ${p.sample_age_ms} ms\nWXYZ: ${p.quaternion_wxyz.map(v=>v.toFixed(5)).join(', ')}\nRoll / Pitch / Yaw: ${p.roll_pitch_yaw_deg.map(v=>v.toFixed(2)+'°').join(' / ')}` : '尚未收到所选 IMU 数据';
     const imuText = document.querySelector('#imuText');

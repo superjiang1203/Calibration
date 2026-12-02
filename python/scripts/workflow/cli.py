@@ -49,8 +49,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--camera", choices=("galaxy", "vcamera"), help="Marker 或竖轴采集使用的相机")
     parser.add_argument("--camera-intrinsics", type=Path, help="所选相机的内参 YAML")
     parser.add_argument("--tracking-geometry", type=Path)
+    parser.add_argument("--tracking-imu-mount", type=Path)
+    parser.add_argument("--tracking-imu-port", default="auto")
+    parser.add_argument("--tracking-imu-mode", choices=("tilt", "full"), default="tilt")
     parser.add_argument("--marker-dictionary")
     parser.add_argument("--pivot-geometry", type=Path)
+    parser.add_argument("--pivot-imu-mount", type=Path)
+    parser.add_argument("--pivot-imu-port", default="auto")
     parser.add_argument("--tracking-intrinsics", type=Path)
     add_target_arguments(parser, PROJECT_ROOT)
     return parser
@@ -116,14 +121,18 @@ def main(argv=None) -> int:
                     or args.tracking_geometry or args.tracking_intrinsics
                     or args.marker_dictionary not in DIRECT_DICTIONARIES):
                 raise ValueError("Select a supported marker dictionary for direct Galaxy or Vcamera preview detection.")
-        if args.pivot_geometry and configured_mode != "marker_pivot":
-            raise ValueError("--pivot-geometry requires a marker_pivot configuration.")
+        if (args.pivot_geometry or args.pivot_imu_mount) and configured_mode != "marker_pivot":
+            raise ValueError("--pivot-geometry and --pivot-imu-mount require a marker_pivot configuration.")
         if (args.tracking_geometry or args.tracking_intrinsics) and (
             args.command != "capture" or configured.get("sensor_type") not in ("galaxy", "vcamera")
             or not args.tracking_geometry
             or bool(args.tracking_intrinsics) != (configured["sensor_type"] == "galaxy")
         ):
             raise ValueError("Tracking requires a Galaxy or Vcamera preview and a geometry YAML. Galaxy also requires intrinsics.")
+        if args.tracking_imu_mount and not args.tracking_geometry:
+            raise ValueError("IMU 辅助追踪需要指定含末端偏移的 --tracking-geometry。")
+        if args.tracking_imu_mode == "full" and not args.tracking_imu_mount:
+            raise ValueError("完整 IMU 姿态需要 --tracking-imu-mount。")
         if args.camera and configured_mode not in ("marker_geometry", "marker_pivot"):
             raise ValueError("相机切换用于 Marker 几何和竖轴采集。其他标定使用任务配置的传感器组合。")
         if configured_mode == "marker_pivot":
@@ -133,6 +142,8 @@ def main(argv=None) -> int:
                 args.command, session_path(args.config),
                 session_path(args.session) if args.session is not None else None,
                 geometry=session_path(args.pivot_geometry) if args.pivot_geometry else None,
+                imu_mount=session_path(args.pivot_imu_mount) if args.pivot_imu_mount else None,
+                imu_port=args.pivot_imu_port,
                 camera_vendor=args.camera, camera_intrinsics=args.camera_intrinsics,
             )
         if configured_mode == "marker_geometry":
@@ -164,7 +175,11 @@ def main(argv=None) -> int:
             config["live_tracking"] = LiveTracking(
                 session_path(args.tracking_geometry),
                 session_path(args.tracking_intrinsics) if args.tracking_intrinsics else None,
+                imu_mount=session_path(args.tracking_imu_mount) if args.tracking_imu_mount else None,
+                imu_mode=args.tracking_imu_mode,
             )
+            if args.tracking_imu_mount:
+                config["tracking_imu"] = (args.tracking_imu_port, 115200, 0)
         if args.command in ("calibrate", "verify"):
             session = session_path(args.session)
             if not session.is_dir():

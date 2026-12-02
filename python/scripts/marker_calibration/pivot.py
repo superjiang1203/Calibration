@@ -64,7 +64,7 @@ def marker_holdout(ids, geometry, observed, k, d, threshold):
                    "held_rms_px": rms, "corner_residuals_px": error.tolist()}
 
 
-def capture_poses(paths, geometry, camera, detector, threshold, diagnostics=None):
+def capture_poses(paths, geometry, camera, detector, threshold, diagnostics=None, measurements=None):
     accepted, rejected = [], []
     k, d = camera["matrix"], camera["distortion"]
     for path in paths:
@@ -120,10 +120,13 @@ def capture_poses(paths, geometry, camera, detector, threshold, diagnostics=None
         accepted.append(
             (rotation, tvec.ravel(), {"image": path.name, "ids": ids, "rms_px": rms})
         )
+        if measurements is not None:
+            measurements[path.name] = (obj, pix)
     return accepted, rejected
 
 
-def run_configured(command, config_path, session=None, *, geometry=None, camera_vendor=None, camera_intrinsics=None):
+def run_configured(command, config_path, session=None, *, geometry=None, camera_vendor=None, camera_intrinsics=None,
+                   imu_mount=None, imu_port="auto"):
     from ..session_storage import timestamp_directory
     from ..workflow.config import PROJECT_ROOT
     from .marker_session import capture_session
@@ -156,7 +159,21 @@ def run_configured(command, config_path, session=None, *, geometry=None, camera_
         camera_path = capture_config["camera_parameters"]
         camera = load_camera(camera_path) if camera_path else None
         session = timestamp_directory(PROJECT_ROOT / "data", create=False)
-        if not capture_session(capture_config, session, camera):
+        if imu_mount is not None:
+            from ..imu_calibration.alignment import load_mount
+            from .pivot_imu import sample_imu
+
+            mount = load_mount(imu_mount, geometry)
+            capture_config["pivot_imu_setup"] = {
+                "report": str(imu_mount),
+                "marker_from_imu": mount.tolist(),
+            }
+            with sample_imu(imu_port, config.get("imu_baud", 115200), config.get("imu_address", 0)) as capture:
+                capture_config["pivot_imu_capture"] = capture
+                count = capture_session(capture_config, session, camera)
+        else:
+            count = capture_session(capture_config, session, camera)
+        if not count:
             print("No pivot images saved.", flush=True)
             return 1
         if command == "capture":
@@ -177,6 +194,7 @@ def run_configured(command, config_path, session=None, *, geometry=None, camera_
             str(output),
             "--max-validation-rms-mm",
             str(config["max_validation_rms_mm"]),
+            *(["--imu-mount", str(imu_mount)] if imu_mount else []),
         ]
     )
 
@@ -189,10 +207,13 @@ def main(argv=None):
         parser.add_argument(f"--{name}", type=Path)
     parser.add_argument("--max-validation-rms-mm", type=float, required=True)
     parser.add_argument("--max-reprojection-px", type=float, default=1.0)
+    parser.add_argument("--imu-mount", type=Path)
     args = parser.parse_args(argv)
     for value in (args.max_validation_rms_mm, args.max_reprojection_px):
         if not np.isfinite(value) or value <= 0:
             parser.error("error limits must be finite and positive")
+    if args.imu_mount and not args.session:
+        parser.error("IMU assistance requires a session with synchronized IMU samples")
     if args.session:
         if args.train or args.validate:
             parser.error("--session cannot be combined with --train or --validate")
@@ -220,6 +241,23 @@ def main(argv=None):
         split_method = "separate_capture_directories"
     if args.output.exists():
         parser.error(f"Output directory already exists: {args.output}")
+    observations = {}
+    if args.imu_mount:
+        from ..imu_calibration.alignment import load_mount
+        from .pivot_imu import assist_pose
+
+        mount = load_mount(args.imu_mount, args.geometry)
+        if setup := metadata.get("pivot_imu_setup"):
+            recorded_mount = np.asarray(setup["marker_from_imu"], dtype=float)
+            if recorded_mount.shape != (3, 3) or not np.allclose(recorded_mount, mount, atol=1e-6, rtol=0):
+                parser.error("所选 IMU 安装报告与采集时的安装矩阵不一致。")
+        for row in metadata.get("saved_views", []):
+            if "imu_tilt" in row:
+                up = np.asarray(row["imu_tilt"]["up"], dtype=float)
+                if up.shape == (3,) and np.isfinite(up).all() and np.isclose(np.linalg.norm(up), 1, atol=1e-3):
+                    observations[Path(row["image"]).name] = up
+        if not observations:
+            parser.error("会话没有有效的同期 IMU 样本，请启用 IMU 辅助后重新采集。")
     document = yaml.safe_load(args.geometry.read_text(encoding="utf-8-sig"))
     geometry = {
         int(i): np.asarray(p, np.float64)
@@ -228,11 +266,12 @@ def main(argv=None):
     camera = load_camera(args.intrinsics)
     detector = create_detector(document["instrument"]["marker_dictionary"])
     holdout = []
+    measurements = {} if args.imu_mount else None
     train, train_rejected = capture_poses(
-        paths_train, geometry, camera, detector, args.max_reprojection_px, holdout
+        paths_train, geometry, camera, detector, args.max_reprojection_px, holdout, measurements
     )
     test, test_rejected = capture_poses(
-        paths_test, geometry, camera, detector, args.max_reprojection_px, holdout
+        paths_test, geometry, camera, detector, args.max_reprojection_px, holdout, measurements
     )
     by_marker = {}
     for mid in geometry:
@@ -251,6 +290,48 @@ def main(argv=None):
         "train_accepted": len(train), "validation_accepted": len(test),
     }, indent=2), encoding="utf-8")
     print(f"Geometry diagnostics: {diagnostic_path}", flush=True)
+    imu_comparison = None
+    if args.imu_mount:
+        up_estimates = [rotation @ mount @ observations[row["image"]]
+                        for rotation, _, row in train if row["image"] in observations]
+        if not up_estimates:
+            parser.error("训练组没有同时通过 PnP 检查且包含有效同期 IMU 数据的帧。")
+        camera_up = np.median(up_estimates, axis=0)
+        norm = np.linalg.norm(camera_up)
+        if norm < .9:
+            parser.error("训练组的相机竖直方向不一致。")
+        camera_up /= norm
+
+        def assist(rows, rejected):
+            optical, fused = [], []
+            for rotation, translation, record in rows:
+                name = record["image"]
+                try:
+                    up = observations.get(name)
+                    if up is None:
+                        raise ValueError("缺少有效的同期 IMU 样本。")
+                    obj, pix = measurements[name]
+                    rr, tt, rms, tilt = assist_pose(rotation, translation, up, mount, camera_up,
+                                                   obj, pix, camera["matrix"], camera["distortion"],
+                                                   args.max_reprojection_px)
+                except ValueError as error:
+                    rejected.append(dict(record, reason=str(error)))
+                    continue
+                optical.append((rotation, translation, record))
+                fused.append((rr, tt, dict(record, imu_rms_px=rms, imu_visual_tilt_deg=tilt)))
+            return optical, fused
+
+        optical_train, train = assist(train, train_rejected)
+        optical_test, test = assist(test, test_rejected)
+        imu_comparison = {
+            "report": str(args.imu_mount),
+            "camera_up": camera_up.tolist(),
+            "heading_reference": "marker_x_projected_onto_plane_normal_to_camera_up",
+        }
+        (args.output / "pivot_imu_diagnostics.json").write_text(json.dumps({
+            "train_accepted": len(train), "validation_accepted": len(test),
+            "train_rejected": train_rejected, "validation_rejected": test_rejected,
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
     if len(train) < 12 or len(test) < 6:
         parser.error(
             f"Need at least 12 training and 6 validation poses after filtering; got {len(train)} and {len(test)}"
@@ -288,11 +369,23 @@ def main(argv=None):
             ],
         }
     report["passed"] = report["validation"]["rms_mm"] <= args.max_validation_rms_mm
+    if imu_comparison is not None:
+        visual_r, visual_t, _ = zip(*optical_train)
+        visual_offset, visual_center, _ = solve_pivot(np.asarray(visual_r), np.asarray(visual_t),
+                                                     args.max_validation_rms_mm)
+        visual_errors = [np.linalg.norm(r @ visual_offset + t - visual_center) for r, t, _ in optical_test]
+        visual_rms = float(np.sqrt(np.mean(np.square(visual_errors))))
+        imu_comparison["visual_validation_rms_mm"] = visual_rms
+        imu_comparison["assisted_validation_rms_mm"] = report["validation"]["rms_mm"]
+        report["imu_comparison"] = imu_comparison
+        report["passed"] &= report["validation"]["rms_mm"] <= visual_rms
     (args.output / "pivot_calibration_quality.json").write_text(
         json.dumps(report, indent=2), encoding="utf-8"
     )
     if not report["passed"]:
         print(f"Validation failed: {report['validation']['rms_mm']:.3f} mm RMS")
+        if imu_comparison is not None:
+            print(f"Same-frame visual baseline: {imu_comparison['visual_validation_rms_mm']:.3f} mm RMS")
         return 1
     document.update(
         tip_offset=offset.tolist(),

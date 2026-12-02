@@ -369,6 +369,8 @@ def _capture_session(config, session, camera, resume, view):
                 'camera_parameters': 'camera_params.yml', 'saved_views': [], 'calibration_complete': False}
     if config.get('_config_path'):
         metadata['capture_config'] = str(config['_config_path'])
+    if 'pivot_imu_setup' in config:
+        metadata['pivot_imu_setup'] = config['pivot_imu_setup']
     if resume:
         metadata = json.loads((session / 'capture_metadata.json').read_text(encoding='utf-8-sig'))
         if (metadata.get('calibration_type') != 'marker_geometry' or
@@ -482,7 +484,7 @@ def _capture_session(config, session, camera, resume, view):
                 last_frame = time.monotonic()
                 time.sleep(0.05)
                 continue
-            images, _, _ = read_sources(adapters, 1000)
+            images, timestamps, _ = read_sources(adapters, 1000)
             if 'marker_camera' not in images:
                 if time.monotonic() - last_frame > 15:
                     raise RuntimeError('Camera returned no frames for 15 seconds')
@@ -566,6 +568,13 @@ def _capture_session(config, session, camera, resume, view):
                         continue
                 else:
                     record = {'ids': sorted(visible), 'ids_source': 'preview'}
+                imu_capture = config.get('pivot_imu_capture')
+                if imu_capture is not None:
+                    try:
+                        record['imu_tilt'] = imu_capture(timestamps['marker_camera'])
+                    except ValueError as error:
+                        view.log(f'未保存：{error}')
+                        continue
                 if not groups and len(visible) < 2:
                     print('Warning: fewer than two target IDs; saving raw image for offline detection. Show multiple faces for co-visibility.', flush=True)
                 relative = f'{directory}/{frame_number:04d}.png'

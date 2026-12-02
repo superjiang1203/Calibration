@@ -12,7 +12,6 @@ import math
 import os
 import signal
 import socket
-import sys
 import threading
 import time
 from collections import deque
@@ -36,7 +35,10 @@ from ..sensor_capture.galaxy_controls import (
     save_photometry,
 )
 from .attitude import ImuState, project_imu_axes
+from .alignment import refit_translation
 from .mount import MountSession
+from .report_path import REPORT_NAME, resolve_report
+from .rion import receive as receive_rion
 from .relay import forward
 
 
@@ -424,11 +426,9 @@ def main():
         tip = np.asarray(geometry.get("tip_offset"), dtype=float)
         if tip.shape == (3,) and np.isfinite(tip).all():
             tip_offset = tip.tolist()
-    report_path = args.mount_output.resolve() / f"imu_mount_{time.time_ns()}" / "imu_mount_report.json"
+    report_path = args.mount_output.resolve() / f"imu_mount_{time.time_ns()}" / REPORT_NAME
     if args.mount_session is not None:
-        report_path = args.mount_session.resolve()
-        if report_path.is_dir():
-            report_path = report_path / "imu_mount_report.json"
+        report_path = resolve_report(args.mount_session.resolve())
     mount = MountSession(calibration_sha, tip_offset, geometry_bytes.decode("utf-8"), report_path, args.camera)
     if args.mount_session is not None:
         try:
@@ -561,6 +561,15 @@ def main():
                             else None
                         )
                         anchor = sample["visual_anchor"]
+                        if args.imu_source == "rion_imu406":
+                            alignment = imu_state.startup_alignment.status(time.monotonic())
+                            sample["startup_alignment"] = alignment
+                            sample["display_matrix"] = None
+                            if alignment and alignment["phase"] == "aligned" and anchor is not None:
+                                if assisted := visual.get("imu_assisted_pose"):
+                                    anchor["imu_translation_mm"] = assisted["translation_mm"]
+                                    sample["display_matrix"] = assisted["rotation"]
+                                    sample["display_mode"] = "mount_calibration"
                         if anchor is not None and tip_offset is not None and sample["display_mode"] == "mount_calibration":
                             anchor["tip_offset_mm"] = tip_offset
                         key = (
@@ -600,7 +609,7 @@ def main():
             if self.path == "/imu/mount/report":
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Disposition", 'attachment; filename="imu_mount_calibration.json"')
+                self.send_header("Content-Disposition", f'attachment; filename="{REPORT_NAME}"')
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(json.dumps(mount.export(), indent=2).encode("utf-8"))
@@ -737,6 +746,9 @@ def main():
                                 result = mount.solve(camera_epoch)
                                 if result["passed"] and "camera_from_imu_world" in result:
                                     imu_state.apply_mount(result)
+                                elif result["passed"] and args.imu_source == "rion_imu406":
+                                    imu_state.startup_alignment.start(
+                                        np.asarray(result["marker_from_imu"]), "tilt", np.asarray(result["camera_up"]))
                     status, response = 200, mount.status()
                 except (ValueError, KeyError, TypeError, OSError) as error:
                     status, response = 400, {"error": str(error)}
@@ -807,6 +819,15 @@ def main():
                     packet = json.loads(self.rfile.read(length) or b"{}")
                     if self.path == "/imu/reset":
                         imu_state.reset(packet.get("source"))
+                    elif args.imu_source == "rion_imu406":
+                        with mount.lock:
+                            result = mount.result
+                        if not result or not result.get("passed") or result.get("method") != "static_accelerometer_gravity":
+                            raise ValueError("请先求解并通过 IMU 安装标定，再进行开机参考对齐。")
+                        mode = packet.get("mode", "tilt")
+                        if mode not in ("tilt", "full"):
+                            raise ValueError("请选择有效的 IMU 姿态模式。")
+                        imu_state.startup_alignment.start(np.asarray(result["marker_from_imu"]), mode)
                     else:
                         with lock:
                             visual = dict(shared["state"])
@@ -880,18 +901,17 @@ def main():
     signal.signal(signal.SIGINT, shutdown)
     imu_worker = None
     imu_stopping = threading.Event()
-    producer = None
     if args.imu_port:
-        producer = [sys.executable, "-u", "-m", "python.scripts.imu_calibration.rion",
-                    "--port", args.imu_port, "--baud", str(args.imu_baud),
-                    "--address", str(args.imu_address)]
-    elif args.imu_bridge:
-        producer = [args.imu_bridge]
-    if producer:
         imu_worker = threading.Thread(
-            target=forward, args=(producer, f"http://127.0.0.1:{server.server_port}", imu_stopping),
+            target=receive_rion, daemon=True,
+            args=(args.imu_port, args.imu_baud, args.imu_address, imu_state.feed, imu_stopping),
+        )
+    elif args.imu_bridge:
+        imu_worker = threading.Thread(
+            target=forward, args=([args.imu_bridge], f"http://127.0.0.1:{server.server_port}", imu_stopping),
             daemon=True,
         )
+    if imu_worker is not None:
         imu_worker.start()
 
     def capture():
@@ -1145,6 +1165,22 @@ def main():
                 state["camera_from_marker"] = cv2.Rodrigues(np.asarray(state["rotation_rodrigues"]))[0].tolist()
             state["quality_rejection"] = ("camera_settings_pending" if setting_pending.is_set()
                                           else mount_pose_rejection(state, points))
+            if args.imu_source == "rion_imu406" and state["quality_rejection"] is None:
+                try:
+                    rotation = imu_state.startup_alignment.pose(
+                        captured, np.asarray(state["camera_from_marker"]), time.monotonic())
+                except ValueError:
+                    rotation = None
+                if rotation is not None:
+                    ids = [mid for mid in state["visible_ids"] if mid != state["held_out_id"]]
+                    try:
+                        translation, _ = refit_translation(
+                            rotation, np.asarray(state["translation_mm"]), np.concatenate([points[mid] for mid in ids]),
+                            np.concatenate([observed[mid] for mid in ids]), k, d, 1.)
+                    except ValueError:
+                        pass
+                    else:
+                        state["imu_assisted_pose"] = {"rotation": rotation.tolist(), "translation_mm": translation.tolist()}
             encoded = [
                 cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tobytes()
                 for im in (full, zoom)

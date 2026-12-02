@@ -3,6 +3,7 @@
 from pathlib import Path
 import time
 from collections import deque
+from threading import Event, Thread
 
 import cv2
 import numpy as np
@@ -16,7 +17,30 @@ from .detection import create_object_points, detect_checkerboard_realtime, draw_
 
 def capture_session(config, session_path):
     with CaptureView() as view:
-        return _capture_session(config, session_path, view)
+        if (imu := config.get('tracking_imu')) is None:
+            return _capture_session(config, session_path, view)
+        from ..imu_calibration.rion import receive
+
+        stopping = Event()
+        last_error = None
+
+        def feed(packet):
+            nonlocal last_error
+            config['live_tracking'].imu.feed(packet)
+            if packet.get('state') == 'disconnected':
+                if packet['message'] != last_error:
+                    last_error = packet['message']
+                    view.log(f'IMU406 串口：{last_error}')
+            elif packet['type'] == 'attitude':
+                last_error = None
+
+        worker = Thread(target=receive, args=(*imu, feed, stopping), daemon=True)
+        worker.start()
+        try:
+            return _capture_session(config, session_path, view)
+        finally:
+            stopping.set()
+            worker.join(timeout=2)
 
 
 def _capture_session(config, session_path, view):
@@ -72,6 +96,7 @@ def _capture_session(config, session_path, view):
             if not view.prepare_sources(adapters, groups):
                 arrivals.clear()
                 view.preview_timing = None
+                view.imu_alignment = None
                 time.sleep(0.05)
                 continue
             images, timestamps, synchronized = read_sources(
@@ -124,7 +149,10 @@ def _capture_session(config, session_path, view):
                     if tracking:
                         tracking_started = time.monotonic()
                         try:
-                            preview = tracking.overlay(image, preview, adapters[0][0])
+                            if config.get('tracking_imu'):
+                                preview = tracking.overlay(image, preview, adapters[0][0], timestamps[label] / 1e6)
+                            else:
+                                preview = tracking.overlay(image, preview, adapters[0][0])
                             if view.tip_roi_enabled:
                                 view.tip_roi = tracking.tip_roi
                             tracking_error = None
@@ -138,6 +166,10 @@ def _capture_session(config, session_path, view):
                             if str(error) != tracking_error:
                                 tracking_error = str(error)
                                 view.log(f'Marker 追踪无法叠加：{error}')
+                    if config.get('tracking_imu'):
+                        view.imu_alignment = tracking.imu.startup_alignment.status(time.monotonic())
+                        if view.imu_alignment is not None:
+                            view.imu_alignment['issue'] = tracking.imu_issue
                     view.preview_timing = {
                         'acquisition_fps': acquisition_fps, 'tracking_ms': tracking_ms,
                         'processing_ms': (time.monotonic() - received) * 1000,

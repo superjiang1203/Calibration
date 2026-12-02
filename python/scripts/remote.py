@@ -134,12 +134,19 @@ def run_workflow(args, root, *, marker=False):
         ("--calibration-dir", getattr(args, "calibration_dir", None)),
         ("--camera-intrinsics", getattr(args, "camera_intrinsics", None)),
         ("--tracking-geometry", getattr(args, "tracking_geometry", None)),
+        ("--tracking-imu-mount", getattr(args, "tracking_imu_mount", None)),
         ("--pivot-geometry", getattr(args, "pivot_geometry", None)),
+        ("--pivot-imu-mount", getattr(args, "pivot_imu_mount", None)),
         ("--tracking-intrinsics", getattr(args, "tracking_intrinsics", None)),
     ):
         if value is not None:
             command_args.extend((flag, remote_path(value, root)))
     script = "calibrate_marker.py" if marker else "calibrate.py"
+    if getattr(args, "tracking_imu_mount", None):
+        command_args.extend(("--tracking-imu-port", args.tracking_imu_port,
+                             "--tracking-imu-mode", args.tracking_imu_mode))
+    if getattr(args, "pivot_imu_mount", None):
+        command_args.extend(("--pivot-imu-port", args.pivot_imu_port))
     if camera := getattr(args, "camera", None):
         command_args.extend(("--camera", camera))
     if dictionary := getattr(args, "marker_dictionary", None):

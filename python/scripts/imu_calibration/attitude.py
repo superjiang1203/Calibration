@@ -8,6 +8,8 @@ from collections import deque
 import cv2
 import numpy as np
 
+from .alignment import StartupAlignment
+
 
 def quaternion_matrix(wxyz):
     q = np.asarray(wxyz, dtype=float)
@@ -39,6 +41,7 @@ class ImuState:
         self.rion_status = None
         self.count = 0
         self.arrivals = {}
+        self.startup_alignment = StartupAlignment()
 
     def feed(self, packet):
         kind = packet.get("type")
@@ -82,6 +85,9 @@ class ImuState:
                         "rion_euler_deg": packet.get("rion_euler_deg"),
                         "raw_frame_hex": packet.get("raw_frame_hex"),
                     }))
+                    if source == "rion_imu406":
+                        self.startup_alignment.feed(timestamp / 1000, r, packet["angular_velocity_deg_s"],
+                                                    packet["acceleration_g"])
                 if source == "rion_imu406":
                     for key in ("acceleration_g", "angular_velocity_deg_s"):
                         self.samples[source][key] = packet[key]
@@ -111,6 +117,7 @@ class ImuState:
             elif kind == "rion_status" and self.source == "rion_imu406":
                 self.rion_status = {key: packet.get(key) for key in ("state", "message")}
                 if self.rion_status["state"] == "disconnected":
+                    self.startup_alignment.restart()
                     if self.connected:
                         self.reference_revision += 1
                     self.connected = False
@@ -237,6 +244,7 @@ class ImuState:
                 self.source = source
             self.alignment = None
             self.mount_alignment = None
+            self.startup_alignment.start(None)
 
 
 def project_imu_axes(sample, t, k, d, length=35.0):
