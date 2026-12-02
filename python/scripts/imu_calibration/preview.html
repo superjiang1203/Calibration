@@ -342,7 +342,7 @@ setInterval(async () => {
         const ids = s.visible_ids || [];
         const rms = value => value == null ? '—' : value.toFixed(2) + ' px';
         document.getElementById('roiQuality').textContent = ids.length
-            ? `可见 ID ${ids.join('、')} · 拟合 RMS ${rms(s.fit_rmse_px)} · 留出 RMS ${rms(s.heldout_rmse_px)}`
+            ? `可见 ID ${ids.join('、')} · 拟合 RMS ${rms(s.fit_rmse_px)}`
             : '未检测到靶标码。';
         if (s.imu_mount && !mountBusy) showMount(s.imu_mount);
         showCameraLog(s.camera_logs || []);

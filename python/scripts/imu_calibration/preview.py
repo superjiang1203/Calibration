@@ -2,7 +2,7 @@
 """Live planar-marker overlay, served as MJPEG; never modifies calibration.
 
 Uses actual marker_positions with generic PnP, not IPPE_SQUARE or mean edge
-lengths. With >=3 markers one complete marker is held out of pose estimation.
+lengths. All quality-filtered visible markers contribute to pose estimation.
 """
 
 import argparse
@@ -158,9 +158,8 @@ def estimate_pose(points, measured, k, d):
             return None
         _, r, t = min(candidates, key=lambda c: c[0])
         return r, t
-    select = inliers.ravel()
     ok, r, t = cv2.solvePnP(
-        objects[select], pixels[select], k, d, r, t, True, flags=cv2.SOLVEPNP_ITERATIVE
+        objects, pixels, k, d, r, t, True, flags=cv2.SOLVEPNP_ITERATIVE
     )
     if not ok or np.min(objects @ cv2.Rodrigues(r)[0].T + t.reshape(3), axis=0)[2] <= 0:
         return None
@@ -180,18 +179,13 @@ def overlay(
     imu=None,
 ):
     ids = sorted(observed)
-    held = None
-    if len(ids) >= 3:
-        held = ids[int(time.monotonic() // 3) % len(ids)]
-    fitting = {mid: p for mid, p in observed.items() if mid != held}
-    solved = estimate_pose(points, fitting, k, d) if fitting else None
+    solved = estimate_pose(points, observed, k, d) if observed else None
     factor = min(1.0, 1280 / max(gray.shape))
     canvas = cv2.cvtColor(
         cv2.resize(gray, None, fx=factor, fy=factor), cv2.COLOR_GRAY2BGR
     )
     per_marker = {}
     fitting_errors = []
-    held_errors = []
     imu_pixels = None
 
     def xy(p):
@@ -208,11 +202,11 @@ def overlay(
         )
         cv2.putText(
             canvas,
-            str(mid) + (" HOLD" if mid == held else ""),
+            str(mid),
             xy(p.mean(axis=0)),
             0,
             0.5,
-            (0, 220, 255) if mid == held else (0, 255, 0),
+            (0, 255, 0),
             1,
             cv2.LINE_AA,
         )
@@ -224,7 +218,7 @@ def overlay(
             predicted = cv2.projectPoints(points[mid], r, t, k, d)[0].reshape(-1, 2)
             delta = np.linalg.norm(predicted - p, axis=1)
             per_marker[mid] = float(np.sqrt(np.mean(delta**2)))
-            (held_errors if mid == held else fitting_errors).extend(delta.tolist())
+            fitting_errors.extend(delta.tolist())
             cv2.polylines(
                 canvas,
                 [np.rint(predicted * factor).astype(np.int32)],
@@ -255,9 +249,7 @@ def overlay(
         "pose_found": bool(solved),
         "imu_axes_at_marker_origin": imu_pixels is not None,
         "full_projection_scale": factor,
-        "held_out_id": held,
         "fit_rmse_px": rms(fitting_errors),
-        "heldout_rmse_px": rms(held_errors),
         "per_marker_rmse_px": per_marker,
         "translation_mm": translation,
         "rotation_rodrigues": rotation,
@@ -266,7 +258,7 @@ def overlay(
         "pose_note": "single planar marker: ambiguous"
         if len(ids) == 1
         else "multi-marker",
-        "measurement_note": "Live held-marker error is independent of pose fitting; fit RMS is not independent validation.",
+        "measurement_note": "Fit RMS uses all visible quality-filtered markers. Installation validation uses separate poses.",
     }
     text = f"Marker geometry | IDs {ids} | {fps:.1f} FPS | frame {sequence}"
     cv2.rectangle(canvas, (0, 0), (canvas.shape[1], 80), (20, 20, 20), -1)
@@ -274,14 +266,9 @@ def overlay(
     fit_text = (
         "--" if status["fit_rmse_px"] is None else f"{status['fit_rmse_px']:.3f} px"
     )
-    held_text = (
-        "need 3 markers"
-        if status["heldout_rmse_px"] is None
-        else f"ID{held}: {status['heldout_rmse_px']:.3f} px"
-    )
     cv2.putText(
         canvas,
-        f"Fit RMS {fit_text} | Held-out {held_text} | axes X red Y green Z blue",
+        f"Fit RMS {fit_text} | axes X red Y green Z blue",
         (12, 53),
         0,
         0.55,
@@ -332,7 +319,7 @@ def overlay(
                 )
             cv2.putText(
                 zoom,
-                str(mid) + (" HOLD" if mid == held else ""),
+                str(mid),
                 tuple(np.rint((p.mean(axis=0) - lo) * f).astype(int)),
                 0,
                 0.5,
@@ -380,15 +367,12 @@ IMAGE_ZOOM = (Path(__file__).resolve().parents[1] / "sensor_capture/image_zoom.j
 
 
 def mount_pose_rejection(state, points):
-    fitting_ids = [mid for mid in state["visible_ids"] if mid != state["held_out_id"]]
+    fitting_ids = state["visible_ids"]
     errors = state["per_marker_rmse_px"]
-    held_error = state["heldout_rmse_px"]
     if not state["pose_found"] or len(fitting_ids) < 2:
         return "insufficient_visual_pose"
     if any(not errors[mid] <= 2.0 for mid in fitting_ids):
         return "visual_fit_rms"
-    if held_error is not None and not held_error <= 3.0:
-        return "visual_holdout_rms"
     corners = np.concatenate([points[mid] for mid in fitting_ids])
     singular = np.linalg.svd(corners - corners.mean(axis=0), compute_uv=False)
     return "coplanar_markers" if singular[-1] / np.sqrt(len(corners)) < 0.5 else None
@@ -1175,7 +1159,7 @@ def main():
                 except ValueError:
                     rotation = None
                 if rotation is not None:
-                    ids = [mid for mid in state["visible_ids"] if mid != state["held_out_id"]]
+                    ids = state["visible_ids"]
                     try:
                         translation, _ = refit_translation(
                             rotation, np.asarray(state["translation_mm"]), np.concatenate([points[mid] for mid in ids]),
