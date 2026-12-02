@@ -899,6 +899,8 @@ def main():
 
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, shutdown)
     imu_worker = None
     imu_stopping = threading.Event()
     if args.imu_port:

@@ -509,7 +509,7 @@ class Studio:
                 self.set_marker_resume(resume, completed)
             self.process, self.url, self.exit_code = None, None, code
 
-    def stop(self, *, shutdown=False):
+    def stop(self, *, shutdown=False, timeout=12):
         with self.lock:
             process = self.process
             if process is None:
@@ -522,7 +522,7 @@ class Studio:
                 )
         if shutdown:
             try:
-                process.wait(timeout=12)
+                process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 process.terminate()
                 try:
@@ -636,7 +636,33 @@ def main(argv=None):
         print(f"Calibration workspace: {url}", flush=True)
         profile = None
         browser = None
+        console_handler = None
+        previous_signals = {}
+
+        def interrupt(*_):
+            raise KeyboardInterrupt
+
         try:
+            if os.name == "nt":
+                import ctypes
+
+                @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_uint)
+                def close_console(event):
+                    if event != 2:  # CTRL_CLOSE_EVENT from the console window.
+                        return 0
+                    try:
+                        if browser is not None and browser.poll() is None:
+                            browser.terminate()
+                        studio.stop(shutdown=True, timeout=3)
+                    except OSError:
+                        pass
+                    return 0
+
+                if ctypes.windll.kernel32.SetConsoleCtrlHandler(close_console, True):
+                    console_handler = close_console
+            else:
+                for signum in (signal.SIGHUP, signal.SIGTERM):
+                    previous_signals[signum] = signal.signal(signum, interrupt)
             if not args.no_browser:
                 profile = mkdtemp(prefix="calibration-studio-browser-")
                 browser = launch_studio_browser(url, profile)
@@ -656,4 +682,8 @@ def main(argv=None):
                         browser.wait()
                 if profile is not None:
                     shutil.rmtree(profile, ignore_errors=True)
+                if console_handler is not None:
+                    ctypes.windll.kernel32.SetConsoleCtrlHandler(console_handler, False)
+                for signum, handler in previous_signals.items():
+                    signal.signal(signum, handler)
     return 0

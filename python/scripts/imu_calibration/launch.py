@@ -40,9 +40,9 @@ def upload(ssh, directory, geometry, intrinsics, remote_python):
     }
     if intrinsics is not None:
         files["intrinsics.yml"] = intrinsics
-    for name in ("__init__.py", "attitude.py", "mount.py", "preview.py", "preview.html", "relay.py", "rion.py"):
-        relative = f"python/scripts/imu_calibration/{name}"
-        files[relative] = ROOT / relative
+    for path in Path(__file__).resolve().parent.iterdir():
+        if path.is_file() and path.suffix in (".py", ".html"):
+            files[path.relative_to(ROOT).as_posix()] = path
     archive = io.BytesIO()
     with ssh.open_sftp() as sftp, zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
         for name, path in files.items():
@@ -219,6 +219,7 @@ def main():
             remote_imu.extend(("--mount-session", str(session)))
         directory = run_remote(ssh, "mktemp", "-d", "/tmp/imu-calibration.XXXXXXXX")
         server = None
+        channel = None
         try:
             upload(ssh, directory, args.geometry, args.intrinsics, args.remote_python)
             command = shlex.join(
@@ -249,21 +250,20 @@ def main():
                 ]
             )
             quoted = shlex.quote(directory)
-            run_remote(
-                ssh,
-                "sh",
-                "-c",
-                f"cd {quoted} && (nohup {command} >preview.log 2>&1 </dev/null & echo $! >preview.pid)",
-            )
+            # Keep the preview attached to this SSH session so disconnects
+            # hang up the remote terminal and stop its camera and serial reader.
+            _, output, _ = ssh.exec_command(f"cd {quoted} && exec {command} >preview.log 2>&1", get_pty=True)
+            channel = output.channel
             for _ in range(40):
-                log = run_remote(ssh, "cat", f"{directory}/preview.log")
+                log = run_remote(ssh, "sh", "-c", 'if [ -f "$1" ]; then cat "$1"; fi',
+                                 "preview-log", f"{directory}/preview.log")
                 port_line = next(
                     (line for line in log.splitlines() if line.startswith("LIVE_URL ")),
                     None,
                 )
                 if port_line:
                     break
-                if "Traceback" in log:
+                if "Traceback" in log or channel.exit_status_ready():
                     raise RuntimeError(log)
                 time.sleep(0.2)
             else:
@@ -296,20 +296,25 @@ def main():
                         break
                     if "IMU_PREVIEW_FINISHED" in log.splitlines():
                         break
+                    if channel.exit_status_ready():
+                        raise RuntimeError(log or "Remote IMU preview exited")
         except KeyboardInterrupt:
             pass
         finally:
             if server is not None:
                 server.shutdown()
                 server.server_close()
-            if ssh.get_transport().is_active():
-                run_remote(
-                    ssh,
-                    "sh",
-                    "-c",
-                    f"cd {shlex.quote(directory)} && "
-                    'if [ -s preview.pid ]; then kill -TERM "$(cat preview.pid)" 2>/dev/null || true; fi',
-                )
+            if channel is not None:
+                try:
+                    if not channel.exit_status_ready():
+                        channel.sendall(b"\x03")
+                        deadline = time.monotonic() + 3
+                        while not channel.exit_status_ready() and time.monotonic() < deadline:
+                            time.sleep(.1)
+                except OSError:
+                    pass
+                finally:
+                    channel.close()
 
 
 if __name__ == "__main__":
