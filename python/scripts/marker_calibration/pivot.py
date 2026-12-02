@@ -252,7 +252,7 @@ def main(argv=None):
             if recorded_mount.shape != (3, 3) or not np.allclose(recorded_mount, mount, atol=1e-6, rtol=0):
                 parser.error("所选 IMU 安装报告与采集时的安装矩阵不一致。")
         for row in metadata.get("saved_views", []):
-            if "imu_tilt" in row:
+            if row.get("imu_tilt", {}).get("up") is not None:
                 up = np.asarray(row["imu_tilt"]["up"], dtype=float)
                 if up.shape == (3,) and np.isfinite(up).all() and np.isclose(np.linalg.norm(up), 1, atol=1e-3):
                     observations[Path(row["image"]).name] = up

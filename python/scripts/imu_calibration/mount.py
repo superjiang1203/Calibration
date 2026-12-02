@@ -207,10 +207,12 @@ class MountSession:
         self.result = report.get("calibration")
         self.resumed = True
 
-    def observe(self, captured, visual, imu):
+    def observe(self, captured, visual, imu, image):
         # A rejected frame interrupts the stationary window.
         with self.lock:
-            self.recent.append((captured, visual, imu))
+            while self.recent and captured - self.recent[0][0] > 1.25:
+                self.recent.popleft()
+            self.recent.append((captured, visual, imu, image))
 
     def clear_window(self):
         with self.lock:
@@ -309,23 +311,26 @@ class MountSession:
                 raise ValueError("IMU 数据源已改变，请重新开始。")
             if self.camera_epoch is not None and self.camera_epoch != camera_epoch:
                 raise ValueError("相机已重新连接，请清空采样后重新开始。")
+            window = [(t, v, i, image) for t, v, i, image in self.recent if 0 <= now - t <= 1.25]
             records = [{"capture_monotonic_s": t, "vision": v, "imu": i, "rejection": None}
-                       for t, v, i in self.recent if 0 <= now - t <= 1.25]
+                       for t, v, i, _ in window]
             attempt = {"pose": len(self.attempts) + 1, "split": split, "source": source,
                        "requested_wall_time_ns": time.time_ns(), "frames": records,
                        "imu_packets": imu_history(now - 1.25, now, source)}
             self.attempts.append(attempt)
             try:
-                self._capture_pose(records, attempt, source, camera_epoch, now)
-            except ValueError as error:
-                attempt["error"] = str(error)
-                raise
-            finally:
                 if save_frame is not None and self.report_path is not None:
-                    try:
-                        attempt["raw_frame"] = save_frame(records, self.report_path, attempt["pose"])
-                    except (OSError, ValueError) as error:
-                        attempt["raw_frame_error"] = str(error)
+                    if not window:
+                        raise ValueError("No camera frames available in the sampling window.")
+                    for row, (_, _, _, image) in zip(records, window):
+                        row["raw_frame"] = save_frame(image, self.report_path, attempt["pose"],
+                                                      row["vision"]["sequence"])
+                    attempt["raw_frame"] = records[-1]["raw_frame"]
+                self._capture_pose(records, attempt, source, camera_epoch, now)
+            except (OSError, ValueError) as error:
+                attempt["error"] = str(error)
+                raise ValueError(str(error)) from error
+            finally:
                 self._save()
 
     def _capture_pose(self, records, attempt, source, camera_epoch, requested):

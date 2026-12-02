@@ -37,7 +37,7 @@ from ..sensor_capture.galaxy_controls import (
 from .attitude import ImuState, project_imu_axes
 from .alignment import refit_translation
 from .mount import MountSession
-from ..session_storage import timestamp_directory
+from ..session_storage import timestamp_directory, write_image
 from .report_path import REPORT_NAME, resolve_report
 from .rion import receive as receive_rion
 from .relay import forward
@@ -705,23 +705,13 @@ def main():
                                 if not active.is_set() or not shared["camera_open"]:
                                     raise ValueError("请先连接相机")
                                 camera_epoch = shared["camera_epoch"]
-                                calibration_frame = shared.get("calibration_frame")
                             if self.path == "/imu/mount/sample":
-                                def save_frame(records, path, pose):
-                                    if calibration_frame is None:
-                                        return None
-                                    sequence, image = calibration_frame
-                                    if not any(row["vision"]["sequence"] == sequence for row in records):
-                                        return None
-                                    image_path = path.parent / path.stem / f"pose_{pose:03d}.png"
+                                def save_frame(image, path, pose, sequence):
+                                    image_path = path.parent / path.stem / f"pose_{pose:03d}_{sequence:06d}.png"
                                     try:
-                                        ok, encoded = cv2.imencode(".png", image, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+                                        write_image(image_path, image)
                                     except cv2.error as error:
                                         raise ValueError(str(error)) from error
-                                    if not ok:
-                                        raise ValueError("原始帧 PNG 编码失败。")
-                                    image_path.parent.mkdir(parents=True, exist_ok=True)
-                                    image_path.write_bytes(encoded.tobytes())
                                     return {"path": image_path.relative_to(path.parent).as_posix(), "sequence": sequence}
 
                                 mount.capture(packet.get("split"), imu_state.selected_source(), camera_epoch,
@@ -1178,7 +1168,7 @@ def main():
                 image_size=list(gray.shape[1::-1]),
             )
             matched_imu = imu_state.sample_near(captured)
-            mount.observe(captured, observation, matched_imu)
+            mount.observe(captured, observation, matched_imu, original)
             with ready:
                 if not active.is_set() or not shared["camera_open"] or camera_epoch != shared["camera_epoch"]:
                     continue
@@ -1187,7 +1177,6 @@ def main():
                     zoom=encoded[1],
                     state=state,
                     updated=time.monotonic(),
-                    calibration_frame=(sequence, original),
                 )
                 ready.notify_all()
             if processed % 30 == 0:

@@ -35,16 +35,17 @@ def sample_imu(port, baud, address):
             stamp = frame_us / 1000
             with lock:
                 packets = [p for p in history if stamp - 500 <= p["host_timestamp_ms"] <= stamp + 30]
+            sample = {"up": None, "frame_host_timestamp_us": frame_us, "packets": packets}
             if (len(packets) < 4 or stamp - packets[-1]["host_timestamp_ms"] > 100
                     or packets[-1]["host_timestamp_ms"] - packets[0]["host_timestamp_ms"] < 200):
-                raise ValueError("没有足够的同期 IMU 数据，请确认串口连接并停稳。")
+                return dict(sample, rejection="没有足够的同期 IMU 数据，请确认串口连接并停稳。")
             acc = np.asarray([p["acceleration_g"] for p in packets])
             norm = np.linalg.norm(acc, axis=1)
             gyro = np.asarray([p["angular_velocity_deg_s"] for p in packets])
             if np.any((norm < .85) | (norm > 1.15)) or np.max(np.linalg.norm(gyro, axis=1)) > 2:
-                raise ValueError("IMU 检测到运动，请停稳后采集。")
+                return dict(sample, rejection="IMU 检测到运动，请停稳后采集。")
             direction = stationary_up(acc / norm[:, None])
-            return {"up": direction.tolist(), "frame_host_timestamp_us": frame_us, "packets": packets}
+            return dict(sample, up=direction.tolist())
 
         worker = threading.Thread(target=read, daemon=True)
         worker.start()

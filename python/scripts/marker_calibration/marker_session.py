@@ -570,11 +570,9 @@ def _capture_session(config, session, camera, resume, view):
                     record = {'ids': sorted(visible), 'ids_source': 'preview'}
                 imu_capture = config.get('pivot_imu_capture')
                 if imu_capture is not None:
-                    try:
-                        record['imu_tilt'] = imu_capture(timestamps['marker_camera'])
-                    except ValueError as error:
-                        view.log(f'未保存：{error}')
-                        continue
+                    record['imu_tilt'] = imu_capture(timestamps['marker_camera'])
+                    if rejection := record['imu_tilt'].get('rejection'):
+                        view.log(f'IMU sample excluded from assisted fitting: {rejection}')
                 if not groups and len(visible) < 2:
                     print('Warning: fewer than two target IDs; saving raw image for offline detection. Show multiple faces for co-visibility.', flush=True)
                 relative = f'{directory}/{frame_number:04d}.png'
