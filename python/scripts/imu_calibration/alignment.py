@@ -31,8 +31,10 @@ def load_mount(report_path, geometry_path):
             and original.get("instrument", {}).get("marker_dictionary")
             == current.get("instrument", {}).get("marker_dictionary")
         )
-    if not matches or result is None:
-        raise ValueError("请选择与末端 YAML 使用同一 Marker 几何且通过验证的 IMU406 安装报告。")
+    if not matches:
+        raise ValueError(f"IMU 安装报告绑定的 Marker 几何与所选 YAML 不匹配：{geometry_path}")
+    if result is None:
+        raise ValueError(f"Marker 几何匹配，但所选 IMU 安装报告没有通过验证的结果：{report_path}")
     matrix = np.asarray(result.get("marker_from_imu"), dtype=float)
     if (matrix.shape != (3, 3) or not np.isfinite(matrix).all()
             or not np.allclose(matrix.T @ matrix, np.eye(3), atol=1e-6)
