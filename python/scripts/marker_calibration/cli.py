@@ -81,9 +81,9 @@ def main(argv=None):
             session = session_path(args.session) if args.session is not None else timestamp_directory(PROJECT_ROOT / 'data', create=False)
             camera_path = session / 'camera_params.yml' if args.session is not None else config['camera_parameters']
             camera = load_camera(camera_path) if camera_path and (config['camera_parameters'] is not None or camera_path.is_file()) else None
-            if board:
-                print(f'Group 1: show top ID {marker["reference_marker_id"]} and a side ID. '
-                      'Move the camera within each group; only reposition the target after Next group (N).', flush=True)
+            if board and marker.get('capture_groups'):
+                print(f'候选组顺序：{marker["capture_groups"]}。同一组内保持棋盘与靶标的相对位置固定。'
+                      '空格采样，P 上一组，N 下一组，S 暂停，Q 结束。', flush=True)
             print(f'Rotate and tilt the target; cover all {marker["expected_count"]} IDs with overlapping views. SPACE saves; Q/ESC finishes.', flush=True)
             captured = capture_session(config, session, camera, resume=args.session is not None)
             if not captured:
@@ -106,9 +106,12 @@ def main(argv=None):
                 camera_path = session / 'camera_params.yml'
                 if metadata.get('marker', {}).get('dictionary') != config['marker']['dictionary']:
                     raise ValueError('Configured dictionary differs from the captured marker dictionary')
-                if board and 'capture_group' in metadata and args.command != 'detect' and not metadata.get('capture_complete'):
-                    if args.command == 'run' and os.environ.get('CALIBRATION_EMBEDDED') == '1':
-                        print('CALIBRATION_MARKER_PHASE=paused', flush=True)
+                if board and 'capture_group' in metadata and (
+                        (args.command == 'run' and metadata.get('capture_paused')) or
+                        (args.command != 'detect' and not metadata.get('capture_complete'))):
+                    if args.command == 'run':
+                        if os.environ.get('CALIBRATION_EMBEDDED') == '1':
+                            print('CALIBRATION_MARKER_PHASE=paused', flush=True)
                         print(f'Partial capture saved. Resume session: {session}', flush=True)
                         return 0
                     raise ValueError('Grouped capture is incomplete. Resume this session and follow the coverage prompts.')
@@ -146,14 +149,29 @@ def main(argv=None):
         print(f'Quality checks: {report["checks"]}', flush=True)
         if board:
             minimum = report['minimum_export_training_images_per_id']
-            insufficient = {mid: count for mid, count in report['valid_training_images_per_id'].items()
-                            if count < minimum}
+            accepted_counts = report['valid_training_images_per_id']
+            insufficient = dict(report.get('supplement_ids', {}))
+            insufficient.update({mid: count for mid, count in accepted_counts.items() if count < minimum})
+            if report['export_allowed']:
+                insufficient.update({mid: accepted_counts.get(mid, 0) for mid in ids if mid not in geometry})
             if insufficient:
-                print(f'Error: 以下 ID 的有效训练图少于 {minimum} 张：{insufficient}。', file=sys.stderr, flush=True)
+                missing = {mid: max(1, minimum - count) for mid, count in insufficient.items()}
+                if metadata and metadata.get('calibration_type') == 'marker_geometry':
+                    metadata['capture_supplement'] = {
+                        'minimum': minimum, 'accepted_counts': accepted_counts,
+                        'missing_counts': missing, 'saved_views': len(metadata['saved_views']),
+                        'disconnected_ids': report.get('disconnected_ids', []),
+                        'open_group_on_resume': True,
+                    }
+                    metadata['calibration_complete'] = False
+                    metadata['capture_complete'] = False
+                    write_json(metadata_path, metadata)
+                print('CALIBRATION_MARKER_SUPPLEMENT=' + json.dumps({'missing_counts': missing}), flush=True)
+                print(f'有效训练图目标为每个 ID 至少 {minimum} 张。请续拍补齐：{missing}。', file=sys.stderr, flush=True)
                 return 1
             if not report['passed']:
                 print('几何文件可导出。诊断检查结果见 marker_calibration_quality.json。', flush=True)
-                if report['validation_observations']:
+                if report.get('validation_observations'):
                     print(rectangle_failure_details(report, config['calibration']), flush=True)
         elif not report['passed']:
             print('Calibration checks failed; quality report saved. No geometry YAML written.', file=sys.stderr)
@@ -165,6 +183,7 @@ def main(argv=None):
                       dimensions=report.get('marker_dimensions_mm'))
         if metadata and metadata.get('calibration_type') == 'marker_geometry':
             metadata['calibration_complete'] = True
+            metadata.pop('capture_supplement', None)
             metadata['geometry_result'] = str(destination)
             try:
                 write_json(metadata_path, metadata)

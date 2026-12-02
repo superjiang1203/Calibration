@@ -62,9 +62,9 @@ function mountImageZoom(content, image) {
     return () => observer.disconnect();
 }
 
-function bindCaptureShortcuts(save, next) {
+function bindCaptureShortcuts(save, next, previous) {
     const activate = code => {
-        const button = code === 'Space' ? save : code === 'KeyN' ? next : null;
+        const button = code === 'Space' ? save : code === 'KeyN' ? next : code === 'KeyP' ? previous : null;
         if (!button || button.disabled || button.hidden) return false;
         button.click();
         return true;

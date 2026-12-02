@@ -616,7 +616,13 @@ def fit_square_3d(points):
     return result, length
 
 
-def init_geometry(frames, tools, k, d, output):
+class DisconnectedGeometryError(ValueError):
+    def __init__(self, tool, missing_ids):
+        self.missing_ids = sorted(missing_ids)
+        super().__init__(f"Disconnected group/marker graph for {tool}: {self.missing_ids}")
+
+
+def init_geometry(frames, tools, k, d, output, *, allow_unseeded_groups=False):
     groups = sorted(set(r["group"] for r in frames))
     measurements = {}
     report = []
@@ -626,7 +632,13 @@ def init_geometry(frames, tools, k, d, output):
             visible = [r for r in records if mid in r["markers"]]
             if len(visible) < 3:
                 continue
-            points, condition, angle = triangulate(visible, mid, k, d)
+            try:
+                points, condition, angle = triangulate(visible, mid, k, d)
+            except np.linalg.LinAlgError:
+                if not allow_unseeded_groups:
+                    raise
+                report.append({"group": group, "id": mid, "reason": "degenerate_triangulation"})
+                continue
             initial, length = fit_square_3d(points)
             if not 2 < length < 60:
                 report.append({"group": group, "id": mid, "failed_length": length})
@@ -685,7 +697,7 @@ def init_geometry(frames, tools, k, d, output):
         references[tool] = ref
         geometry[ref] = np.eye(4)
         remaining = set(ids) - {ref}
-        while remaining or any((g, tool) not in group_poses for g in groups):
+        while remaining or (not allow_unseeded_groups and any((g, tool) not in group_poses for g in groups)):
             candidates = []
             for (g, mid), (matrix, length, count) in measurements.items():
                 if mid in ids and mid in geometry and (g, tool) not in group_poses:
@@ -693,9 +705,7 @@ def init_geometry(frames, tools, k, d, output):
                 if mid in remaining and (g, tool) in group_poses:
                     candidates.append((count, "marker", g, mid, matrix))
             if not candidates:
-                raise ValueError(
-                    f"Disconnected group/marker graph for {tool}: {remaining}"
-                )
+                raise DisconnectedGeometryError(tool, remaining)
             _, kind, g, mid, matrix = max(candidates, key=lambda x: x[0])
             if kind == "group":
                 group_poses[g, tool] = matrix @ np.linalg.inv(geometry[mid])

@@ -12,6 +12,10 @@ from scipy.sparse import lil_matrix
 from scipy.spatial.transform import Rotation
 
 
+MARKER_OBSERVATION_LIMIT_PX = 0.5
+MIN_EXPORT_MARKER_IMAGES = 10
+
+
 def rectangle(width, height):
     """OpenCV decoded corner order: top left, top right, bottom right, bottom left."""
     return np.array([[-1, 1, 0], [1, 1, 0], [1, -1, 0], [-1, -1, 0]], np.float64) * np.array([width, height, 0]) / 2
@@ -191,6 +195,115 @@ def estimate_view(view, geometry, camera, options, *, rectangular=False):
     if np.min(transform(result, objects)[:, 2]) <= 0:
         return None
     return result
+
+
+def marker_pose_consensus(corners, geometry, camera, seed=None):
+    """Fit the pose on PnP inliers, then measure RMS over all four corners per ID."""
+    ids = tuple(sorted(corners))
+    points = np.concatenate([geometry[mid] for mid in ids]).astype(np.float64)
+    pixels = np.concatenate([corners[mid] for mid in ids]).astype(np.float64)
+    k, d = camera['matrix'], camera['distortion']
+    limit = MARKER_OBSERVATION_LIMIT_PX
+    candidates = []
+    try:
+        ok, rvec, tvec, inliers = cv2.solvePnPRansac(
+            points, pixels, k, d, iterationsCount=160, reprojectionError=limit,
+            confidence=0.999, flags=cv2.SOLVEPNP_AP3P,
+        )
+        if ok and inliers is not None:
+            candidates.append((matrix_pose(rvec, tvec), inliers.ravel()))
+    except cv2.error:
+        # A nearly planar view can leave AP3P without a usable hypothesis.
+        pass
+    if seed is not None:
+        distances = np.linalg.norm(project(points, seed, camera) - pixels, axis=1)
+        candidates.append((seed, np.flatnonzero(distances < limit)))
+
+    def refine(candidates):
+        best = None
+        for pose, inliers in candidates:
+            if len(inliers) < 4:
+                continue
+            rvec = cv2.Rodrigues(pose[:3, :3])[0]
+            try:
+                rvec, tvec = cv2.solvePnPRefineLM(
+                    points[inliers], pixels[inliers], k, d, rvec, pose[:3, 3].copy(),
+                )
+            except cv2.error:
+                continue
+            pose = matrix_pose(rvec, tvec)
+            camera_points = transform(pose, points)
+            distances = np.linalg.norm(project(points, pose, camera) - pixels, axis=1)
+            if not np.isfinite(distances).all():
+                continue
+            rms = np.sqrt(np.mean(distances.reshape(-1, 4) ** 2, axis=1))
+            rms[np.any(camera_points[:, 2].reshape(-1, 4) <= 0, axis=1)] = np.inf
+            score = (int(np.count_nonzero(rms < limit)), int(np.count_nonzero(distances < limit)),
+                     -float(np.mean(np.minimum(rms, limit))))
+            if best is None or score > best[0]:
+                best = (score, pose, dict(zip(ids, rms.tolist())))
+        return best
+
+    best = refine(candidates)
+    if best is None or best[0][0] != len(ids):
+        # Use both IPPE solutions for each rectangular face as additional
+        # consensus hypotheses. Each is still scored on every available corner.
+        planar = []
+        for mid in ids:
+            try:
+                solved, rvecs, tvecs, _ = cv2.solvePnPGeneric(
+                    np.asarray(geometry[mid], np.float64), np.asarray(corners[mid], np.float64),
+                    k, d, flags=cv2.SOLVEPNP_IPPE,
+                )
+            except cv2.error:
+                continue
+            if solved:
+                for rvec, tvec in zip(rvecs, tvecs):
+                    pose = matrix_pose(rvec, tvec)
+                    distances = np.linalg.norm(project(points, pose, camera) - pixels, axis=1)
+                    planar.append((pose, np.flatnonzero(distances < limit)))
+        alternate = refine(planar)
+        if alternate is not None and (best is None or alternate[0] > best[0]):
+            best = alternate
+    return None if best is None else (best[1], best[2])
+
+
+def filter_view_markers(corners, geometry, camera, seed=None):
+    """Test each possible single-ID removal and refit before the next decision."""
+    retained = dict(corners)
+    rejected = []
+    solution = None
+    while len(retained) >= 2:
+        if solution is None:
+            solution = marker_pose_consensus(retained, geometry, camera, seed)
+        if solution is not None and all(
+            rms < MARKER_OBSERVATION_LIMIT_PX for rms in solution[1].values()
+        ):
+            return retained, solution, rejected
+        pose = seed if solution is None else solution[0]
+        errors = {} if solution is None else solution[1]
+        trials = []
+        if len(retained) > 2:
+            for mid in retained:
+                trial = {key: value for key, value in retained.items() if key != mid}
+                fitted = marker_pose_consensus(trial, geometry, camera, pose)
+                if fitted is not None:
+                    rms = np.asarray(list(fitted[1].values()))
+                    valid = rms < MARKER_OBSERVATION_LIMIT_PX
+                    score = (int(valid.sum()), -float(np.mean(np.minimum(rms, 5.0))),
+                             errors.get(mid, 0.0))
+                    trials.append((score, mid, fitted))
+        if trials:
+            _, mid, next_solution = max(trials, key=lambda result: result[0])
+        elif errors:
+            mid, next_solution = max(errors, key=errors.get), None
+        else:
+            break
+        error = errors.get(mid)
+        rejected.append({'id': mid, 'pnp_rmse_px': error if np.isfinite(error or 0.0) else None})
+        del retained[mid]
+        solution = next_solution
+    return retained, None, rejected
 
 
 def check_coverage(views, marker_ids, reference, options, *, connectivity_views=None):

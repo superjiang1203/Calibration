@@ -58,7 +58,7 @@ def calibrate_rectangles(views, ids, marker, camera, options, output):
           f'棋盘角点不完整 {len(missing_board)} 张，PnP 未通过 {len(rejected_pnp)} 张。'
           '详见 checkerboard_observations.json。', flush=True)
     result = fit_rectangles(frames, ids, marker, board, camera, options, output)
-    if result[3]["export_allowed"] or not any(frame.get("split") == "test" for frame in frames):
+    if result[3]["export_allowed"] or not result[3]["validation_image_count"]:
         return result
     # The independent evaluation belongs to the first fit. Use all available
     # views for the final fit when training coverage would prevent export.
@@ -68,7 +68,10 @@ def calibrate_rectangles(views, ids, marker, camera, options, output):
 
 
 def fit_rectangles(views, ids, marker, board, camera, options, output, *, use_all_views=False):
-    from .geometry import check_coverage
+    from .geometry import (
+        MARKER_OBSERVATION_LIMIT_PX, MIN_EXPORT_MARKER_IMAGES,
+        connected, filter_view_markers, marker_pose_consensus,
+    )
     from .planar import PlanarJointProblem, errors, rectangle_shape
 
     reference = marker["reference_marker_id"]
@@ -76,15 +79,15 @@ def fit_rectangles(views, ids, marker, board, camera, options, output, *, use_al
     frames, dropped, rejected = [], [], []
     target_ids = set(ids)
     seen_per_group = Counter()
-    minimum_codes = 2
-    limit = options["max_observation_rmse_px"]
+    limit = MARKER_OBSERVATION_LIMIT_PX
+    minimum = MIN_EXPORT_MARKER_IMAGES
     for view in views:
         group = view.get("group", 0)
         seen_per_group[group] += 1
         default_split = "test" if seen_per_group[group] % options["validation_stride"] == 0 else "train"
         split = "train" if use_all_views else view.get("split", default_split)
         corners = {mid: points for mid, points in view["corners"].items() if mid in target_ids}
-        if len(corners) < minimum_codes:
+        if len(corners) < 2:
             dropped.append({"image": view["image"], "group": group, "split": split,
                             "remaining_ids": sorted(corners), "reason": "too_few_detected_target_ids"})
             continue
@@ -92,37 +95,95 @@ def fit_rectangles(views, ids, marker, board, camera, options, output, *, use_al
     train = [frame for frame in frames if frame["split"] == "train"]
     test = [frame for frame in frames if frame["split"] == "test"]
     initial_training_observations = sum(len(frame["markers"]) for frame in train)
+    stages = []
 
-    def check_retained_coverage():
-        counts = Counter(frame["group"] for frame in train + test)
+    def coverage(*, triangulation=False):
+        per_group = {}
+        for frame in train:
+            per_group.setdefault(frame["group"], Counter()).update(frame["markers"].keys())
+        links = [{"corners": [mid for mid, n in counts.items() if n >= (3 if triangulation else 1)]}
+                 for counts in per_group.values()]
+        counts = Counter(mid for frame in train for mid in frame["markers"])
+        totals = {mid: counts[mid] for mid in ids}
+        disconnected = target_ids - connected(links, ids, reference)
+        insufficient = {mid: count for mid, count in totals.items() if count < minimum}
+        supplement = {mid: totals[mid] for mid in sorted(set(insufficient) | disconnected)}
         b.write_json(output / "marker_filter.json", {
-            "min_target_ids_per_frame": minimum_codes, "training_marker_rmse_limit_px": limit,
+            "min_target_ids_per_frame": 2, "training_marker_rmse_limit_px": limit,
             "initial_training_observations": initial_training_observations,
-            "retained_training_observations": sum(len(frame["markers"]) for frame in train),
-            "retained_group_image_counts": dict(counts),
+            "retained_training_observations": sum(totals.values()),
+            "retained_group_image_counts": dict(Counter(frame["group"] for frame in train + test)),
+            "valid_training_images_per_id": totals, "supplement_ids": supplement,
+            "disconnected_ids": sorted(disconnected),
             "rejected_training_markers": rejected, "dropped_frames": dropped,
         })
-        connectivity_views = []
-        for group in counts:
-            group_train = [frame for frame in train if frame["group"] == group]
-            if len(group_train) < 3 or (not use_all_views and not any(frame["group"] == group for frame in test)):
-                raise ValueError(f"筛选后第 {group + 1} 组需要至少 3 张训练图和 1 张留出图。")
-            observed = Counter(mid for frame in group_train for mid in frame["markers"])
-            connectivity_views.append({"corners": {mid for mid, count in observed.items() if count >= 3}})
-        check_coverage(train, ids, reference, options, connectivity_views=connectivity_views)
-        return counts
+        return totals, supplement, sorted(disconnected)
 
-    group_counts = check_retained_coverage()
+    def incomplete(totals, supplement, disconnected):
+        report = {
+            "passed": False, "checks": {"training_coverage": False},
+            "geometry_model": "rectangle", "export_allowed": False,
+            "minimum_export_training_images_per_id": minimum,
+            "training_marker_rmse_limit_px": limit,
+            "valid_training_images_per_id": totals, "supplement_ids": supplement,
+            "disconnected_ids": disconnected, "fit_uses_all_views": use_all_views,
+            "reference_marker_id": reference, "training_image_count": len(train),
+            "validation_image_count": len(test), "validation_observations": [],
+            "stages": {"rectangle_fit_passes": stages},
+            "marker_filter": {"rejected_training_marker_count": len(rejected),
+                              "dropped_frame_count": len(dropped), "details": "marker_filter.json"},
+        }
+        return {}, {}, reference, report
+
+    totals, supplement, disconnected = coverage(triangulation=True)
+    if supplement:
+        return incomplete(totals, supplement, disconnected)
     b.orient_boards(frames, board, k, d, poses_estimated=True)
     tools = {"C": ids}
-    poses, lengths, placements, _ = b.init_geometry(train, tools, k, d, output)
+    try:
+        poses, lengths, placements, _ = b.init_geometry(
+            train, tools, k, d, output, allow_unseeded_groups=True,
+        )
+    except b.DisconnectedGeometryError as error:
+        # At least one marker was visible often enough but its group could
+        # not be triangulated. Include the IDs in the supplement request.
+        disconnected = error.missing_ids
+        return incomplete(totals, {mid: totals[mid] for mid in disconnected}, disconnected)
     anchor = poses[reference]
     inverse = np.linalg.inv(anchor)
     poses = {mid: inverse @ pose for mid, pose in poses.items()}
     placements = {key: pose @ anchor for key, pose in placements.items()}
     shapes = {mid: np.log([length, length]) for mid, length in lengths.items()}
-    stages = []
+    initial_points = {mid: b.transform(pose, rectangle_shape(shapes[mid])) for mid, pose in poses.items()}
+    for group in sorted({frame["group"] for frame in train}):
+        key = (group, "C")
+        if key in placements:
+            continue
+        candidates = []
+        for frame in train:
+            if frame["group"] != group:
+                continue
+            solution = marker_pose_consensus(frame["markers"], initial_points, camera)
+            if solution is not None:
+                pose, rms = solution
+                score = (sum(error < limit for error in rms.values()), -float(np.mean(list(rms.values()))))
+                candidates.append((score, np.linalg.inv(frame["camera"]) @ pose))
+        if candidates:
+            placements[key] = max(candidates, key=lambda pair: pair[0])[1]
+    retained = []
+    for frame in train:
+        if (frame["group"], "C") in placements:
+            retained.append(frame)
+        else:
+            dropped.append({"image": frame["image"], "group": frame["group"], "split": "train",
+                            "remaining_ids": sorted(frame["markers"]), "reason": "no_group_pose_seed"})
+    train = retained
+    totals, supplement, disconnected = coverage()
+    if supplement:
+        return incomplete(totals, supplement, disconnected)
     while True:
+        groups = {frame["group"] for frame in train}
+        placements = {key: pose for key, pose in placements.items() if key[0] in groups}
         problem = PlanarJointProblem(
             train, tools, {"C": reference}, poses, shapes, placements, board, k, d,
             True, rectangular=True,
@@ -131,37 +192,38 @@ def fit_rectangles(views, ids, marker, board, camera, options, output, *, use_al
         stages.append(stage)
         points = {mid: b.transform(poses[mid], rectangle_shape(shape)) for mid, shape in shapes.items()}
         camera_map = {frame["image"]: pose for frame, pose in zip(train, cameras)}
-        training = errors(train, points, placements, k, d, camera_map)
-        bad = [r for r in training if r["rmse_px"] > limit or not r["positive_depth"]]
-        if not stage["success"] or not bad:
+        retained, marker_rms = [], {}
+        removed = 0
+        for frame in train:
+            image, group = frame["image"], frame["group"]
+            pose = camera_map[image]
+            corners, solution, exclusions = filter_view_markers(
+                frame["markers"], points, camera, pose @ placements[group, "C"],
+            )
+            rejected.extend({"image": image, "group": group, "iteration": len(stages),
+                             "reason": "marker_pnp_rmse_over_limit", **row} for row in exclusions)
+            if solution is None:
+                dropped.append({"image": image, "group": group, "split": "train",
+                                "remaining_ids": sorted(corners), "reason": "no_pnp_consensus_with_two_ids"})
+                removed += len(frame["markers"])
+                continue
+            marker_rms.update({(image, mid): rms for mid, rms in solution[1].items()})
+            removed += len(frame["markers"]) - len(corners)
+            retained.append(dict(frame, corners=corners, markers=corners, camera=pose))
+        train = retained
+        totals, supplement, disconnected = coverage()
+        if supplement:
+            return incomplete(totals, supplement, disconnected)
+        if not removed:
             break
 
-        bad_by_image = {}
-        for r in bad:
-            reason = "rmse_over_limit" if r["positive_depth"] else "nonpositive_depth"
-            rejected.append({**r, "iteration": len(stages), "reason": reason})
-            bad_by_image.setdefault(r["image"], set()).add(r["id"])
-        retained = []
-        for frame in train:
-            image = frame["image"]
-            bad_ids = bad_by_image.get(image, set())
-            corners = {mid: points for mid, points in frame["markers"].items() if mid not in bad_ids}
-            if len(corners) < minimum_codes:
-                dropped.append({"image": image, "group": frame["group"], "split": "train",
-                                "remaining_ids": sorted(corners), "reason": "too_few_ids_after_filtering"})
-                continue
-            retained.append(dict(frame, corners=corners, markers=corners, camera=camera_map[image]))
-        removed_frames = len(train) - len(retained)
-        train = retained
-        print(f'训练码筛选第 {len(stages)} 轮剔除 {len(bad)} 条不合格观测，'
-              f'{removed_frames} 张图因有效码不足被剔除。详见 marker_filter.json。', flush=True)
-        group_counts = check_retained_coverage()
     dimensions = {mid: dict(zip(("width", "height"), np.exp(shape).tolist())) for mid, shape in shapes.items()}
     lengths = {mid: (size["width"] + size["height"]) / 2 for mid, size in dimensions.items()}
+    training = errors(train, points, placements, k, d, camera_map)
+    for record in training:
+        record["pnp_rmse_px"] = marker_rms[record["image"], record["id"]]
+    test = [frame for frame in test if (frame["group"], "C") in placements]
     validation = errors(test, points, placements, k, d)
-    training_counts = Counter(r["id"] for r in training
-                              if r["positive_depth"] and r["rmse_px"] <= limit)
-    export_counts = {mid: training_counts[mid] for mid in ids}
     board_residuals = []
     for frame in train + test:
         pose = camera_map.get(frame["image"], frame["camera"])
@@ -186,6 +248,7 @@ def fit_rectangles(views, ids, marker, board, camera, options, output, *, use_al
     checks = {
         "solver_converged": stage["success"],
         "training_reprojection": all(r["rmse_px"] <= options["max_observation_rmse_px"] for r in training),
+        "training_marker_pnp": all(r["pnp_rmse_px"] < limit for r in training),
         "validation_reprojection": bool(validation) and all(r["rmse_px"] <= options["max_validation_rmse_px"] for r in validation),
         "validation_marker_coverage": {r["id"] for r in validation} == set(ids),
         "checkerboard_reprojection": worst_board["rmse_px"] <= options["max_observation_rmse_px"],
@@ -193,11 +256,12 @@ def fit_rectangles(views, ids, marker, board, camera, options, output, *, use_al
         "viewing_diversity": all(angle >= options["min_view_angle_deg"] for angle in angles.values()),
         "dimension_bounds_inactive": all(2.002 < value < 59.94 for size in dimensions.values() for value in size.values()),
     }
+    group_counts = Counter(frame["group"] for frame in train + test)
     report = {
         "passed": all(checks.values()), "checks": checks, "geometry_model": "rectangle",
-        "export_allowed": all(count >= 5 for count in export_counts.values()),
-        "minimum_export_training_images_per_id": 5,
-        "valid_training_images_per_id": export_counts, "fit_uses_all_views": use_all_views,
+        "export_allowed": True, "minimum_export_training_images_per_id": minimum,
+        "training_marker_rmse_limit_px": limit,
+        "valid_training_images_per_id": totals, "supplement_ids": {}, "fit_uses_all_views": use_all_views,
         "reference_marker_id": reference, "reference_marker_length_fixed": False,
         "checkerboard": marker["checkerboard"], "marker_dimensions_mm": dimensions,
         "maximum_checkerboard_rmse_px": worst_board["rmse_px"],

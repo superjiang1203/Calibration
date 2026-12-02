@@ -126,10 +126,8 @@ def load_config(path):
                        or any(type(mid) is not int or mid not in ids for mid in group)
                        or len(set(group)) != len(group) for group in groups)):
             raise ValueError('Invalid marker.capture_groups')
-        if (reference not in groups[0] or any(reference in group for group in groups[1:])
-                or set().union(*map(set, groups)) != set(ids)
-                or any(not set(a).intersection(b) for a, b in zip(groups, groups[1:]))):
-            raise ValueError('Capture plan needs the reference in group 1, adjacent overlap and full ID coverage')
+        if reference not in groups[0] or set().union(*map(set, groups)) != set(ids):
+            raise ValueError('Capture plan needs the reference in group 1 and full ID coverage')
     if not 0 < options['min_length_ratio'] < 1 < options['max_length_ratio'] or options['max_outlier_fraction'] >= 0.5:
         raise ValueError('Invalid length bounds or outlier fraction')
     output = config['output']
@@ -327,7 +325,7 @@ def detect_session(session, config, camera, output):
     if len(ids) != count:
         raise ValueError(f'Expected {count} reliably observed IDs; found {ids}. Inspect marker_detections.json and capture missing faces or configure marker.ids.')
     missing = set(ids) - set(discovered)
-    if missing:
+    if missing and not config['marker'].get('checkerboard'):
         raise ValueError(f'Markers lack observations: {sorted(missing)}')
     selected = []
     for view in views:

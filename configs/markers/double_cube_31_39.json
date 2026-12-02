@@ -18,9 +18,13 @@
       39
     ],
     "reference_marker_id": 39,
-    "capture_layers": [
-      [38, 37, 36, 35],
-      [34, 33, 32, 31]
+    "capture_groups": [
+      [39, 38, 37, 32],
+      [38, 37, 32],
+      [37, 32, 31],
+      [39, 36, 34],
+      [36, 35, 34],
+      [35, 34, 33]
     ],
     "reference_marker_length_mm": null,
     "length_source": "checkerboard_35_mm",
@@ -34,7 +38,7 @@
   "calibration": {
     "min_views": 15,
     "min_group_views": 10,
-    "min_groups": 5,
+    "min_groups": 6,
     "min_marker_views": 5,
     "min_pair_views": 3,
     "validation_stride": 5,

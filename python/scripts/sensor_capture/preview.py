@@ -49,6 +49,8 @@ class CaptureView:
         self.video_start = 0.0
         self.video_frames = 0
         self.finish = Event()
+        self.pause = Event()
+        self.previous_group = Event()
         self.next_group = Event()
         self.group_status = None
         self.marker_distances = None
@@ -152,7 +154,7 @@ class CaptureView:
                     self.wfile.write(content)
 
             def do_POST(self):
-                if view.settings_pending:
+                if view.settings_pending and self.path != "/pause":
                     self.send_error(409, "Waiting for camera setting readback")
                     return
                 if self.path in ("/connect", "/disconnect", "/settings"):
@@ -197,6 +199,8 @@ class CaptureView:
                 if self.path not in (
                     "/save",
                     "/finish",
+                    "/pause",
+                    "/group/previous",
                     "/group/next",
                     "/video/start",
                     "/video/stop",
@@ -206,8 +210,21 @@ class CaptureView:
                 if self.path == "/save" and not view.can_save():
                     self.send_error(409, "Waiting for all required camera frames")
                     return
-                if self.path == "/group/next" and not (view.group_status and view.group_status["can_advance"]):
-                    self.send_error(409, "Current group is incomplete")
+                group_controls = {"/group/previous": "can_previous", "/group/next": "can_advance"}
+                if self.path in group_controls:
+                    if not (view.group_status or {}).get(group_controls[self.path]):
+                        self.send_error(409, "Group navigation unavailable")
+                        return
+                    event = view.previous_group if self.path == "/group/previous" else view.next_group
+                    self.send_response(204)
+                    self.end_headers()
+                    event.set()
+                    return
+                if self.path == "/pause" and view.group_status is None:
+                    self.send_error(409, "Pause requires grouped capture")
+                    return
+                if self.path == "/finish" and view.group_status is not None and not view.group_status["complete"]:
+                    self.send_error(409, "Marker capture coverage is incomplete")
                     return
                 if self.path.startswith("/video/"):
                     if view.video_directory is None or (self.path == "/video/start" and not view.can_save()):
@@ -220,12 +237,10 @@ class CaptureView:
                     self.send_response(204)
                     self.end_headers()
                     return
+                event = {"/save": view.save, "/pause": view.pause, "/finish": view.finish}[self.path]
                 self.send_response(204)
                 self.end_headers()
-                if self.path == "/group/next":
-                    view.next_group.set()
-                else:
-                    (view.save if self.path == "/save" else view.finish).set()
+                event.set()
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         Thread(target=self.server.serve_forever, daemon=True).start()
@@ -493,6 +508,9 @@ class CaptureView:
             return 27
         if self.settings_pending:
             return -1
+        if self.previous_group.is_set():
+            self.previous_group.clear()
+            return ord("p")
         if self.next_group.is_set():
             self.next_group.clear()
             return ord("n")

@@ -86,7 +86,7 @@ pre { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: a
 const byId = id => document.getElementById(id);
 document.addEventListener('keydown', event => {
     const workspace = byId('workspace');
-    if (workspace.hidden || !workspace.src || !['Space', 'KeyN'].includes(event.code) ||
+    if (workspace.hidden || !workspace.src || !['Space', 'KeyN', 'KeyP'].includes(event.code) ||
             event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
             event.target.closest?.('input, textarea, select, button, a, [contenteditable]')) return;
     workspace.contentWindow?.postMessage({type: 'calibration-capture-shortcut', code: event.code},
@@ -129,9 +129,9 @@ const modes = {
         fields: ['preset', 'session', 'calibration_dir'], actions: sensorActions
     },
     marker: {
-        help: '每组固定棋盘和靶标，移动相机。第一组拍顶部参考码与侧码，后续组保留已拍足的共视码。',
+        help: '组内保持棋盘与靶标的相对位置，移动相机取不同视角。每组按画面提示选任意两个候选码，可用 P 或 N 切换组。',
         fields: ['camera', 'preset', 'session'], actions: [
-            ['run', '开始分组采集'], ['run', '继续采集', 'session'],
+            ['run', '新建分组采集'], ['run', '继续采集', 'session'],
             ['calibrate', '标定已有会话', 'session'], ['detect', '检查角点', 'session']
         ]
     },
@@ -193,9 +193,11 @@ function renderPanel() {
         : useFactoryImu ? [['preview', '打开 IMU 预览', 'geometry']] : mode.actions;
     byId('modeTitle').textContent = nav.find(button => button.dataset.mode === selected).textContent;
     const resume = state.marker_resume;
+    const needsSupplement = markerSupplementText(resume);
     const markerHint = selected === 'marker' && resume && resume.session === values.marker.session
-        ? (resume.capture_complete ? ' 已恢复未完成求解的会话，请点击「标定已有会话」。'
-            : ' 已恢复上次会话，请保持中断时的靶标摆位并点击「继续采集」。') : '';
+        ? (needsSupplement ? ' ' + needsSupplement + ' 点击「继续采集」补拍。'
+            : resume.capture_complete ? ' 已恢复待求解会话，可继续采集或点击「标定已有会话」。'
+            : ' 已恢复上次会话，点击「继续采集」从中断的组继续。') : '';
     byId('modeHelp').textContent = factoryMode ? 'Vcamera 使用 SDK 出厂内参。可打开 RGB 预览，或导出当前采集模式的内参 YAML。'
         : selectedCamera === 'vcamera' && (cameraOverride || useFactoryImu) ? mode.help + ' Vcamera 内参由 SDK 自动读取。' : mode.help;
     byId('modeHelp').textContent += markerHint;
@@ -309,7 +311,7 @@ function updateControls() {
         button.disabled = Boolean(busy || exiting || state.camera_locked);
     });
     byId('stop').disabled = Boolean(state.settings_pending);
-    byId('exitStudio').disabled = Boolean(exiting || state.settings_pending);
+    byId('exitStudio').disabled = Boolean(exiting || (state.settings_pending && state.mode !== 'marker'));
     byId('fields').querySelectorAll('input, select').forEach(input => input.disabled = locked);
     byId('actions').querySelectorAll('button').forEach(button => {
         const required = button.dataset.required.split(',').filter(Boolean);
@@ -359,7 +361,7 @@ nav.forEach(button => button.onclick = async () => {
 });
 byId('stop').onclick = () => action('/stop');
 byId('exitStudio').onclick = async () => {
-    if (exiting || state.settings_pending) return;
+    if (exiting || (state.settings_pending && state.mode !== 'marker')) return;
     if (state.running && !window.confirm('当前任务仍在运行。退出将中止任务，已保存的原图会保留。确定退出？')) return;
     exiting = true;
     byId('exitStudio').disabled = true;
@@ -381,6 +383,12 @@ byId('exitStudio').onclick = async () => {
         refresh();
     }
 };
+
+function markerSupplementText(resume) {
+    const missing = Object.entries(resume?.missing_counts || {});
+    if (!missing.length) return '';
+    return '上次 BA 筛选后的缺口为 ' + missing.map(([id, count]) => `ID ${id} 缺 ${count} 张`).join('、') + '。';
+}
 
 async function refresh() {
     try {
@@ -418,6 +426,7 @@ async function refresh() {
             ? state.logs.slice().reverse().find(line => line.startsWith('Error: '))?.slice(7) : '';
         byId('status').textContent = actionError || (state.running
             ? name + (state.phase === 'solve' ? '正在处理已有数据…' : state.url ? '运行中。' : '正在启动…')
+            : state.phase === 'needs_supplement' ? markerSupplementText(newResume) + ' 点击「继续采集」。'
             : state.phase === 'paused' ? '已保存采集进度，可继续采集。'
             : state.phase === 'switched' ? '已结束上一项任务，可启动所选页签。'
             : state.exit_code === null ? '等待开始任务。'

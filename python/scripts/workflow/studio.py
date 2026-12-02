@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from threading import Lock, Thread
 from tempfile import mkdtemp
-from urllib.request import ProxyHandler, build_opener
+from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
 
 from ..remote import add_target_arguments, connect, load_profile
@@ -118,6 +118,14 @@ class RecentPaths:
             self._write(saved)
 
 
+def marker_supplement_counts(value):
+    if not isinstance(value, dict) or not isinstance(value.get("missing_counts"), dict):
+        return {}
+    return {marker_id: count for marker_id, count in value["missing_counts"].items()
+            if isinstance(marker_id, str) and marker_id.isascii() and marker_id.isdecimal()
+            and type(count) is int and count > 0}
+
+
 def find_marker_resume(root, list_names, read_metadata, saved=None):
     """Select only the latest marker session so completed runs clear the field."""
     if saved:
@@ -142,7 +150,14 @@ def find_marker_resume(root, list_names, read_metadata, saved=None):
             not saved and metadata.get("capture_complete") and "calibration_complete" not in metadata
         ):
             return None
-        result = dict(saved or {}, session=str(path), capture_complete=bool(metadata.get("capture_complete")))
+        capture_complete = bool(metadata.get("capture_complete"))
+        remaining = {} if capture_complete else marker_supplement_counts(metadata.get("capture_supplement"))
+        result = dict(saved or {}, session=str(path),
+                      capture_complete=capture_complete)
+        if remaining:
+            result["missing_counts"] = remaining
+        else:
+            result.pop("missing_counts", None)
         if not saved:
             if isinstance(metadata.get("capture_config"), str):
                 result["preset"] = metadata["capture_config"]
@@ -453,7 +468,7 @@ class Studio:
             self.marker_capture_options = None
             if mode == "marker":
                 self.completed_marker_session = None
-                if command in ("run", "capture"):
+                if command in ("run", "capture", "calibrate"):
                     self.marker_capture_options = {
                         "preset": preset or self.config[mode],
                         "camera": camera or "",
@@ -470,9 +485,23 @@ class Studio:
                     if self.mode == "marker" and line == "CALIBRATION_MARKER_PHASE=solve":
                         self.phase, self.url = "solve", None
                         if self.marker_resume and self.same_marker_session(self.marker_resume["session"], self.session):
-                            self.set_marker_resume(dict(self.marker_resume, capture_complete=True))
+                            resume = dict(self.marker_resume, capture_complete=True)
+                            resume.pop("missing_counts", None)
+                            self.set_marker_resume(resume)
                     elif self.mode == "marker" and line == "CALIBRATION_MARKER_PHASE=paused":
                         self.phase, self.url = "paused", None
+                    elif self.mode == "marker" and line.startswith("CALIBRATION_MARKER_SUPPLEMENT="):
+                        try:
+                            remaining = marker_supplement_counts(json.loads(line.partition("=")[2]))
+                        except ValueError:
+                            remaining = {}
+                        if remaining and self.session:
+                            self.phase, self.url = "needs_supplement", None
+                            resume = self.marker_resume
+                            if not resume or not self.same_marker_session(resume["session"], self.session):
+                                resume = self.marker_capture_options or {}
+                            self.set_marker_resume(dict(resume, session=self.session, capture_complete=False,
+                                                        missing_counts=remaining))
                     elif line.startswith("CALIBRATION_CAPTURE_PORT="):
                         self.url = (
                             "http://127.0.0.1:" + str(int(line.split("=")[1])) + "/"
@@ -516,10 +545,20 @@ class Studio:
                 return
             if self.mode != "imu" and not shutdown:
                 raise ValueError("在采集页点击「结束采集」，以保存会话并完成当前任务。")
-            if process.poll() is None:
-                process.send_signal(
-                    signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
-                )
+            capture_url = self.url if shutdown and self.mode == "marker" else None
+        paused = False
+        if capture_url and process.poll() is None:
+            try:
+                request = Request(capture_url + "pause", method="POST")
+                with build_opener(ProxyHandler({})).open(request, timeout=2):
+                    paused = True
+            except OSError:
+                pass
+        if not paused and process.poll() is None:
+            try:
+                process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+            except ProcessLookupError:
+                pass
         if shutdown:
             try:
                 process.wait(timeout=timeout)
