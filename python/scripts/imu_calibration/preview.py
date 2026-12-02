@@ -32,7 +32,6 @@ from ..sensor_capture.galaxy_controls import (
     camera_settings,
     photometry_path,
     restore_photometry,
-    save_photometry,
 )
 from .attitude import ImuState, project_imu_axes
 from .alignment import refit_translation
@@ -1005,8 +1004,6 @@ def main():
                              if value is not None}
                 try:
                     settings = restore_photometry(camera_preferences, read_settings, set_setting, camera_log, overrides)
-                    if not camera_preferences.exists():
-                        save_photometry(camera_preferences, settings)
                 except Exception as error:
                     camera_log(f"读取或恢复相机曝光和增益失败：{error}")
                     settings = {}
@@ -1026,10 +1023,6 @@ def main():
                                 settings = read_settings()
                                 with lock:
                                     shared["camera_settings"] = settings
-                                try:
-                                    save_photometry(camera_preferences, settings)
-                                except OSError as error:
-                                    camera_log(f"保存曝光和增益失败：{error}")
                             except Exception as error:
                                 setting_pending.clear()
                                 result.set_exception(error)

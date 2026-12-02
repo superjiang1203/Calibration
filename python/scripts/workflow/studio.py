@@ -264,11 +264,6 @@ class Studio:
     def set_capture_resume(self, mode, resume, completed_sessions=()):
         self.capture_resumes[mode] = resume
         self.resume_revisions[mode] += 1
-        if self.recent:
-            try:
-                self.recent.save_capture_resume(mode, resume, completed_sessions)
-            except OSError as error:
-                self.logs.append(f"保存续采会话失败：{error}")
 
     @staticmethod
     def same_capture_session(a, b):
@@ -585,7 +580,7 @@ class Studio:
         paused = False
         if capture_url and process.poll() is None:
             try:
-                request = Request(capture_url + "pause", method="POST")
+                request = Request(capture_url + "abort", method="POST")
                 with build_opener(ProxyHandler({})).open(request, timeout=2):
                     paused = True
             except OSError:

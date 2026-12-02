@@ -230,7 +230,7 @@ def run_configured(command, config_path, session=None, *, geometry=None, camera_
             return 1
         metadata = json.loads((session / "capture_metadata.json").read_text(encoding="utf-8-sig"))
         print(f"Saved {count} images: {session}", flush=True)
-        if metadata.get("capture_paused"):
+        if capture_config.get("_capture_paused"):
             if os.environ.get("CALIBRATION_EMBEDDED") == "1":
                 print("CALIBRATION_PIVOT_PHASE=paused", flush=True)
             print(f"已保存采集进度。续拍会话：{session}", flush=True)
@@ -262,7 +262,8 @@ def run_configured(command, config_path, session=None, *, geometry=None, camera_
     if result == 0 and metadata_path.is_file():
         metadata = json.loads(metadata_path.read_text(encoding="utf-8-sig"))
         if metadata.get("calibration_type") == "marker_pivot":
-            metadata["calibration_complete"] = True
+            metadata["calibration_complete"] = json.loads(
+                (output / "pivot_calibration_quality.json").read_bytes())["passed"]
             metadata["pivot_result"] = str(output / "double_cube_geometry.yaml")
             write_json(metadata_path, metadata)
     return result
@@ -417,7 +418,7 @@ def main(argv=None):
             "train_accepted": len(train), "validation_accepted": len(test),
             "train_rejected": train_rejected, "validation_rejected": test_rejected,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
-    if len(train) < MIN_PIVOT_TRAIN_IMAGES or len(test) < MIN_PIVOT_VALIDATION_IMAGES:
+    if len(train) < MIN_PIVOT_TRAIN_IMAGES:
         reason = (f"有效帧不足。标定组 {len(train)}/{MIN_PIVOT_TRAIN_IMAGES} 张，"
                   f"验证组 {len(test)}/{MIN_PIVOT_VALIDATION_IMAGES} 张。"
                   "请切换到缺图的组，补采清晰、停稳且能看到至少两个码的图片。")
@@ -456,6 +457,9 @@ def main(argv=None):
         "max_validation_rms_mm": args.max_validation_rms_mm,
     }
     for label, rows in (("train", train), ("validation", test)):
+        if not rows:
+            report[label] = {"rms_mm": None, "frames": []}
+            continue
         errors = np.array([np.linalg.norm(r @ offset + t - center) for r, t, _ in rows])
         report[label] = {
             "rms_mm": float(np.sqrt(np.mean(errors**2))),
@@ -466,8 +470,10 @@ def main(argv=None):
                 for (_, _, record), e in zip(rows, errors)
             ],
         }
-    report["passed"] = report["validation"]["rms_mm"] <= args.max_validation_rms_mm
-    if imu_comparison is not None:
+    report["export_allowed"] = report["train"]["rms_mm"] < args.max_validation_rms_mm
+    report["passed"] = (report["export_allowed"] and len(test) >= MIN_PIVOT_VALIDATION_IMAGES
+                        and report["validation"]["rms_mm"] <= args.max_validation_rms_mm)
+    if imu_comparison is not None and test:
         visual_r, visual_t, _ = zip(*optical_train)
         visual_offset, visual_center, _ = solve_pivot(np.asarray(visual_r), np.asarray(visual_t),
                                                      args.max_validation_rms_mm)
@@ -480,25 +486,29 @@ def main(argv=None):
     (args.output / "pivot_calibration_quality.json").write_text(
         json.dumps(report, indent=2), encoding="utf-8"
     )
+    validation_rms = report["validation"]["rms_mm"]
+    validation_text = f"{validation_rms:.3f} mm" if validation_rms is not None else "unavailable"
     print(f"Pivot RMS: train {report['train']['rms_mm']:.3f} mm ({len(train)} frames), "
-          f"validation {report['validation']['rms_mm']:.3f} mm ({len(test)} frames), "
-          f"limit {args.max_validation_rms_mm:g} mm.", flush=True)
-    if not report["passed"]:
-        print("Validation failed. See pivot_calibration_quality.json.", flush=True)
-        if imu_comparison is not None:
-            print(f"Same-frame visual baseline: {imu_comparison['visual_validation_rms_mm']:.3f} mm RMS")
+          f"validation {validation_text} ({len(test)} frames), limit {args.max_validation_rms_mm:g} mm.", flush=True)
+    if not report["export_allowed"]:
+        print("Training RMS must be below the limit to export tip_offset.", flush=True)
         return 1
+    if not report["passed"]:
+        print("Exporting fitted tip_offset. Independent validation has not passed.", flush=True)
+        if os.environ.get("CALIBRATION_EMBEDDED") == "1":
+            print("CALIBRATION_PIVOT_PHASE=paused", flush=True)
     document.update(
         tip_offset=offset.tolist(),
         sphere_center=offset.tolist(),
         tip_offset_source="fixed_sphere_center_multi_pose_pivot",
+        tip_validation_passed=report["passed"],
     )
     (args.output / "double_cube_geometry.yaml").write_text(
         yaml.safe_dump(document, sort_keys=False, allow_unicode=True),
         encoding="utf-8",
     )
     print(
-        f"Saved {args.output / 'double_cube_geometry.yaml'}; validation RMS {report['validation']['rms_mm']:.3f} mm"
+        f"Saved geometry: {args.output / 'double_cube_geometry.yaml'}"
     )
     return 0
 

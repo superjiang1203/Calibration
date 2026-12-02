@@ -170,15 +170,6 @@ function restoreCaptureSession(mode, next, previous) {
         if (typeof next[key] === 'string') values[mode][key] = next[key];
     }
 }
-function saveRecentPath(mode, key, value) {
-    fetch('/recent-path', {
-        method: 'POST', keepalive: true,
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({mode, key, value})
-    }).then(response => {
-        if (!response.ok) throw new Error('save');
-    }).catch(() => { byId('status').textContent = '保存上次使用的文件路径失败。'; });
-}
 let galaxyIntrinsicsPreset = 'configs/intrinsics/galaxy.json';
 function renderPanel() {
     const mode = modes[selected];
@@ -243,13 +234,8 @@ function renderPanel() {
             field.placeholder = hint;
         }
         field.value = values[selected][key] || '';
-        if (!isSelect && !(selected === 'imu' && key === 'session')) {
-            const mode = selected;
-            field.addEventListener('change', () => saveRecentPath(mode, key, field.value));
-        }
         field.addEventListener('input', () => {
             values[selected][key] = field.value;
-            if (isSelect) saveRecentPath(selected, key, field.value);
             if (captureModes.includes(selected) && key === 'session') captureSessionEdited[selected] = true;
             if (key === 'imu_source' || key === 'marker_dictionary') {
                 renderPanel();
@@ -259,7 +245,6 @@ function renderPanel() {
                 if (selected === 'intrinsics') {
                     values[selected].preset = field.value === 'vcamera'
                         ? 'configs/cameras/vcamera_color.json' : galaxyIntrinsicsPreset;
-                    saveRecentPath(selected, 'preset', values[selected].preset);
                 }
                 renderPanel();
                 return;

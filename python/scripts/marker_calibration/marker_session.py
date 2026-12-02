@@ -493,7 +493,6 @@ def _capture_session(config, session, camera, resume, view):
         metadata['capture_paused'] = False
         metadata['capture_complete'] = False
         if paths:
-            write_json(session / 'capture_metadata.json', metadata)
             view.log(f'已恢复 {len(paths)} 张竖轴定位图片。请保持相机和固定支点的位置。')
     groups = None
     if config['marker'].get('checkerboard'):
@@ -545,8 +544,6 @@ def _capture_session(config, session, camera, resume, view):
         view.group_status = groups.status()
         metadata['capture_complete'] = view.group_status['complete']
         metadata['capture_paused'] = False
-        if paths:
-            write_json(session / 'capture_metadata.json', metadata)
         if groups.plan:
             view.log(f'第 {groups.index + 1} 组。每张图至少拍到同一候选组合内的两个码，每组至少 '
                      f'{groups.options["min_group_views"]} 张。每组内保持棋盘与靶标相对位置固定。')
@@ -560,8 +557,6 @@ def _capture_session(config, session, camera, resume, view):
         if split is None or split == metadata['capture_split']:
             return
         metadata['capture_split'] = split
-        if paths:
-            write_json(session / 'capture_metadata.json', metadata)
         view.capture_split = dict(view.capture_split, split=split)
         view.marker_save_feedback = None
         view.marker_distances = None
@@ -587,7 +582,6 @@ def _capture_session(config, session, camera, resume, view):
         metadata['capture_complete'] = view.group_status['complete']
         view.marker_distances = None
         view.marker_save_feedback = None
-        write_json(session / 'capture_metadata.json', metadata)
         view.log(f'已切换到第 {groups.index + 1} 组，候选码 {view.group_status["planned_ids"]}。')
 
     def open_camera():
@@ -637,7 +631,8 @@ def _capture_session(config, session, camera, resume, view):
             apply_capture_split()
             if view.pausable and view.pause.is_set():
                 metadata['capture_paused'] = True
-                if paths:
+                config['_capture_paused'] = True
+                if paths and view.save_on_pause:
                     write_json(session / 'capture_metadata.json', metadata)
                 break
             if view.finish.is_set():

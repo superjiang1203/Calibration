@@ -90,8 +90,6 @@ def _capture_session(config, session_path, view):
         if split is not None and split != metadata['capture_split']:
             metadata['capture_split'] = split
             view.capture_split = dict(view.capture_split, split=split)
-            if saved_batches:
-                write_json(session / 'capture_metadata.json', metadata)
             view.log('已切换到标定组。' if split == 'train' else '已切换到验证组。')
 
     def on_read_error(adapter, group, error):

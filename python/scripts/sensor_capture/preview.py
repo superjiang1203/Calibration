@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import cv2
-from .galaxy_controls import photometry_path, restore_photometry, save_photometry
+from .galaxy_controls import photometry_path, restore_photometry
 
 
 def require_gui_support():
@@ -50,6 +50,7 @@ class CaptureView:
         self.video_frames = 0
         self.finish = Event()
         self.pause = Event()
+        self.save_on_pause = True
         self.pausable = False
         self.previous_group = Event()
         self.next_group = Event()
@@ -176,7 +177,7 @@ class CaptureView:
                     self.wfile.write(content)
 
             def do_POST(self):
-                if view.settings_pending and self.path != "/pause":
+                if view.settings_pending and self.path not in ("/pause", "/abort"):
                     self.send_error(409, "Waiting for camera setting readback")
                     return
                 if self.path in ("/capture/split/train", "/capture/split/test"):
@@ -230,6 +231,7 @@ class CaptureView:
                     "/save",
                     "/finish",
                     "/pause",
+                    "/abort",
                     "/group/previous",
                     "/group/next",
                     "/video/start",
@@ -258,7 +260,7 @@ class CaptureView:
                     self.end_headers()
                     event.set()
                     return
-                if self.path == "/pause" and not (view.pausable or view.group_status is not None):
+                if self.path in ("/pause", "/abort") and not (view.pausable or view.group_status is not None):
                     self.send_error(409, "Pause requires a resumable capture")
                     return
                 if self.path == "/finish" and view.group_status is not None and not view.group_status["complete"]:
@@ -275,7 +277,9 @@ class CaptureView:
                     self.send_response(204)
                     self.end_headers()
                     return
-                event = view.pause if self.path == "/pause" else view.finish
+                if self.path == "/abort":
+                    view.save_on_pause = False
+                event = view.pause if self.path in ("/pause", "/abort") else view.finish
                 self.send_response(204)
                 self.end_headers()
                 event.set()
@@ -392,7 +396,6 @@ class CaptureView:
             adapter, group = next((adapter, group) for adapter, group in adapters if group[0]["label"] == label)
             adapter.set_live_setting(field, float(payload["value"]))
             self.refresh_controls(adapters)
-            self.save_controls(self.control_path(group[0]), self.controls[label])
             self.log(f"{label} {field} 回读值：{self.controls[label][field]['cur']}")
         except Exception as error:
             self.log(f"修改相机参数失败：{error}")
@@ -405,21 +408,13 @@ class CaptureView:
     def control_path(self, sensor):
         return photometry_path(f"{sensor['sensor_type']}/{sensor.get('stream', '')}/{sensor['label']}")
 
-    def save_controls(self, path, settings):
-        try:
-            save_photometry(path, settings)
-        except OSError as error:
-            self.log(f"保存曝光和增益失败：{error}")
-
     def restore_controls(self, adapters):
         for adapter, group in adapters:
             if not hasattr(adapter, "live_settings"):
                 continue
             path = self.control_path(group[0])
             try:
-                settings = restore_photometry(path, adapter.live_settings, adapter.set_live_setting, self.log)
-                if not path.exists():
-                    self.save_controls(path, settings)
+                restore_photometry(path, adapter.live_settings, adapter.set_live_setting, self.log)
             except Exception as error:
                 self.log(f"恢复相机参数失败：{error}")
 
@@ -545,6 +540,7 @@ class CaptureView:
                     visible = 0
                 if visible < 1:
                     if self.pausable:
+                        self.save_on_pause = False
                         self.pause.set()
                         return -1
                     return 27

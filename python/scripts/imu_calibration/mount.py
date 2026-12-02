@@ -279,13 +279,7 @@ class MountSession:
             self._change_phase("train")
 
     def _change_phase(self, phase):
-        previous = self.phase
         self.phase = phase
-        try:
-            self._save()
-        except OSError:
-            self.phase = previous
-            raise
         self.recent.clear()
 
     def finish(self):

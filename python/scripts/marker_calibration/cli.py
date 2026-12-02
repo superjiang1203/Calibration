@@ -107,7 +107,7 @@ def main(argv=None):
                 if metadata.get('marker', {}).get('dictionary') != config['marker']['dictionary']:
                     raise ValueError('Configured dictionary differs from the captured marker dictionary')
                 if board and 'capture_group' in metadata and (
-                        (args.command == 'run' and metadata.get('capture_paused')) or
+                        (args.command == 'run' and config.get('_capture_paused')) or
                         (args.command != 'detect' and not metadata.get('capture_complete'))):
                     if args.command == 'run':
                         if os.environ.get('CALIBRATION_EMBEDDED') == '1':
