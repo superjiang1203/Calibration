@@ -130,11 +130,11 @@ def main(argv=None):
         if args.command == 'detect':
             return 0
         if board:
-            from .checkerboard_geometry import calibrate_rectangles
+            from .checkerboard_geometry import calibrate_squares
 
-            geometry, lengths, reference, report = calibrate_rectangles(
+            geometry, lengths, reference, report = calibrate_squares(
                 views, ids, marker, camera, config['calibration'], output)
-            method = 'checkerboard_joint_rectangle_ba'
+            method = 'checkerboard_joint_square_ba'
         else:
             from .geometry import calibrate
 
@@ -179,7 +179,7 @@ def main(argv=None):
         destination = output / config['output']['filename']
         save_geometry(destination, geometry, lengths, reference, config,
                       optimization_method=method,
-                      reference_marker_length_fixed=model == 'square',
+                      reference_marker_length_fixed=board is None and model == 'square',
                       dimensions=report.get('marker_dimensions_mm'))
         if metadata and metadata.get('calibration_type') == 'marker_geometry':
             metadata['calibration_complete'] = True

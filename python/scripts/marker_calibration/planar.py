@@ -25,15 +25,9 @@ def square_shape(length):
     return np.array([np.log(length), length, np.log(length), 0.0, np.log(length)])
 
 
-def rectangle_shape(shape, derivatives=False):
-    width, height = np.exp(shape)
-    points = b.square(1.0) * [width, height, 1.0]
-    if not derivatives:
-        return points
-    jac = np.zeros((4, 3, 2))
-    jac[:, 0, 0] = points[:, 0]
-    jac[:, 1, 1] = points[:, 1]
-    return points, jac
+def equal_edge_shape(shape, derivatives=False):
+    points = b.square(float(np.exp(shape[0])))
+    return (points, points[..., None]) if derivatives else points
 
 
 def quad(shape, derivatives=False):
@@ -141,7 +135,7 @@ class PlanarJointProblem(b.JointProblem):
         d,
         vary_cameras,
         *,
-        rectangular=False,
+        equal_edges=False,
     ):
         self.frames = frames
         self.tools = tools
@@ -151,8 +145,8 @@ class PlanarJointProblem(b.JointProblem):
         self.d = d
         self.owner = {mid: tool for tool, ids in tools.items() for mid in ids}
         self.geometry0 = geometry
-        self.shape_points = rectangle_shape if rectangular else quad
-        length_offsets = (0, 1) if rectangular else (0, 2, 4)
+        self.shape_points = equal_edge_shape if equal_edges else quad
+        length_offsets = (0,) if equal_edges else (0, 2, 4)
         self.marker_slices = {}
         self.shape_slices = {}
         self.group_slices = {}

@@ -28,7 +28,7 @@
     ],
     "reference_marker_length_mm": null,
     "length_source": "checkerboard_35_mm",
-    "geometry_model": "rectangle",
+    "geometry_model": "square",
     "checkerboard": {
       "pattern_cols": 11,
       "pattern_rows": 8,

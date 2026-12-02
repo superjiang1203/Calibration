@@ -55,8 +55,8 @@ def load_config(path):
         raise ValueError('marker.geometry_model must be square or rectangle')
     board = marker.get('checkerboard')
     if board is not None:
-        if model != 'rectangle' or not isinstance(board, dict) or set(board) != {'pattern_cols', 'pattern_rows', 'square_size_mm'}:
-            raise ValueError('Rectangle checkerboard requires pattern_cols, pattern_rows and square_size_mm')
+        if not isinstance(board, dict) or set(board) != {'pattern_cols', 'pattern_rows', 'square_size_mm'}:
+            raise ValueError('Checkerboard requires pattern_cols, pattern_rows and square_size_mm')
         if any(type(board[key]) is not int or board[key] < 3 for key in ('pattern_cols', 'pattern_rows')):
             raise ValueError('Checkerboard pattern must have at least 3 x 3 inner corners')
         spacing = board['square_size_mm']
@@ -65,11 +65,12 @@ def load_config(path):
         if marker.get('reference_marker_length_mm') is not None:
             raise ValueError('Checkerboard scale requires reference_marker_length_mm to be null')
         marker['length_source'] = f'checkerboard_{spacing:g}_mm'
+        model = marker['geometry_model'] = 'square'
     count = marker.get('expected_count')
     if type(count) is not int or count < 1:
         raise ValueError('marker.expected_count must be a positive integer')
     length = marker.get('reference_marker_length_mm')
-    if not (model == 'rectangle' and length is None):
+    if not ((board is not None or model == 'rectangle') and length is None):
         if isinstance(length, bool) or not isinstance(length, (int, float)) or not np.isfinite(length) or length <= 0:
             raise ValueError('reference_marker_length_mm must be a positive known length')
     dictionary = getattr(cv2.aruco, marker['dictionary'], None)

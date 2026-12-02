@@ -26,7 +26,7 @@ REFERENCE = 84
 MIN_AREA_RATIO = 0.25
 
 
-def calibrate_rectangles(views, ids, marker, camera, options, output):
+def calibrate_squares(views, ids, marker, camera, options, output):
     """Filter complete checkerboards by pose quality before fitting any geometry."""
     spec = marker["checkerboard"]
     pattern = (spec["pattern_cols"], spec["pattern_rows"])
@@ -57,15 +57,15 @@ def calibrate_rectangles(views, ids, marker, camera, options, output):
     print(f'棋盘 PnP 筛选保留 {len(frames)}/{len(views)} 张。'
           f'棋盘角点不完整 {len(missing_board)} 张，PnP 未通过 {len(rejected_pnp)} 张。'
           '详见 checkerboard_observations.json。', flush=True)
-    return fit_rectangles(frames, ids, marker, board, camera, options, output)
+    return fit_squares(frames, ids, marker, board, camera, options, output)
 
 
-def fit_rectangles(views, ids, marker, board, camera, options, output):
+def fit_squares(views, ids, marker, board, camera, options, output):
     from .geometry import (
         MARKER_OBSERVATION_LIMIT_PX, MIN_EXPORT_MARKER_IMAGES,
         connected, filter_view_markers, marker_pose_consensus, validate_held_markers,
     )
-    from .planar import PlanarJointProblem, errors, rectangle_shape
+    from .planar import PlanarJointProblem, errors, equal_edge_shape
 
     reference = marker["reference_marker_id"]
     k, d = camera["matrix"], camera["distortion"]
@@ -112,7 +112,7 @@ def fit_rectangles(views, ids, marker, board, camera, options, output):
     def incomplete(totals, supplement, disconnected):
         report = {
             "passed": False, "checks": {"training_coverage": False},
-            "geometry_model": "rectangle", "export_allowed": False,
+            "geometry_model": "square", "export_allowed": False,
             "minimum_export_training_images_per_id": minimum,
             "training_marker_rmse_limit_px": limit,
             "valid_training_images_per_id": totals, "supplement_ids": supplement,
@@ -121,7 +121,7 @@ def fit_rectangles(views, ids, marker, board, camera, options, output):
             "validation_image_count": len(test), "validation_observations": [],
             "validation_mode": "explicit_capture_leave_one_id",
             "validation_evaluated_images": 0,
-            "stages": {"rectangle_fit_passes": stages},
+            "stages": {"square_fit_passes": stages},
             "marker_filter": {"rejected_training_marker_count": len(rejected),
                               "dropped_frame_count": len(dropped), "details": "marker_filter.json"},
         }
@@ -145,8 +145,8 @@ def fit_rectangles(views, ids, marker, board, camera, options, output):
     inverse = np.linalg.inv(anchor)
     poses = {mid: inverse @ pose for mid, pose in poses.items()}
     placements = {key: pose @ anchor for key, pose in placements.items()}
-    shapes = {mid: np.log([length, length]) for mid, length in lengths.items()}
-    initial_points = {mid: b.transform(pose, rectangle_shape(shapes[mid])) for mid, pose in poses.items()}
+    shapes = {mid: np.log([length]) for mid, length in lengths.items()}
+    initial_points = {mid: b.transform(pose, equal_edge_shape(shapes[mid])) for mid, pose in poses.items()}
     for group in sorted({frame["group"] for frame in train}):
         key = (group, "C")
         if key in placements:
@@ -178,11 +178,11 @@ def fit_rectangles(views, ids, marker, board, camera, options, output):
         placements = {key: pose for key, pose in placements.items() if key[0] in groups}
         problem = PlanarJointProblem(
             train, tools, {"C": reference}, poses, shapes, placements, board, k, d,
-            True, rectangular=True,
+            True, equal_edges=True,
         )
         (poses, shapes, placements, cameras), stage = problem.solve(options["max_nfev"])
         stages.append(stage)
-        points = {mid: b.transform(poses[mid], rectangle_shape(shape)) for mid, shape in shapes.items()}
+        points = {mid: b.transform(poses[mid], equal_edge_shape(shape)) for mid, shape in shapes.items()}
         camera_map = {frame["image"]: pose for frame, pose in zip(train, cameras)}
         retained, marker_rms = [], {}
         removed = 0
@@ -209,8 +209,8 @@ def fit_rectangles(views, ids, marker, board, camera, options, output):
         if not removed:
             break
 
-    dimensions = {mid: dict(zip(("width", "height"), np.exp(shape).tolist())) for mid, shape in shapes.items()}
-    lengths = {mid: (size["width"] + size["height"]) / 2 for mid, size in dimensions.items()}
+    lengths = {mid: float(np.exp(shape[0])) for mid, shape in shapes.items()}
+    dimensions = {mid: {"width": length, "height": length} for mid, length in lengths.items()}
     training = errors(train, points, placements, k, d, camera_map)
     for record in training:
         record["pnp_rmse_px"] = marker_rms[record["image"], record["id"]]
@@ -251,7 +251,7 @@ def fit_rectangles(views, ids, marker, board, camera, options, output):
     }
     group_counts = Counter(frame["group"] for frame in train)
     report = {
-        "passed": all(value is not False for value in checks.values()), "checks": checks, "geometry_model": "rectangle",
+        "passed": all(value is not False for value in checks.values()), "checks": checks, "geometry_model": "square",
         "export_allowed": True, "minimum_export_training_images_per_id": minimum,
         "training_marker_rmse_limit_px": limit,
         "valid_training_images_per_id": totals, "supplement_ids": {}, "fit_uses_all_views": not test,
@@ -265,7 +265,7 @@ def fit_rectangles(views, ids, marker, board, camera, options, output):
         "validation_skips": validation_skips,
         "groups": {group: {"images": count, "target_to_board": placements[group, "C"].tolist()}
                    for group, count in group_counts.items()},
-        "stages": {"rectangle_joint_ba": stage, "rectangle_fit_passes": stages},
+        "stages": {"square_joint_ba": stage, "square_fit_passes": stages},
         "marker_filter": {"rejected_training_marker_count": len(rejected),
                           "dropped_frame_count": len(dropped), "details": "marker_filter.json"},
         "training_observations": training, "validation_observations": validation,
