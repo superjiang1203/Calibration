@@ -30,6 +30,10 @@ img { display: block; margin: 0 auto; max-width: 100%; max-height: 75vh; }
 #cameraControls label { display: inline-block; margin: 3px 10px 3px 0; }
 #cameraControls input { width: 7em; }
 details { margin: 6px 0; }
+#captureSplitControls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+#captureSplitControls[hidden] { display: none; }
+#captureSplitControls button[aria-pressed="true"] { background: #214759; color: #ecf2f7; border-color: #77afc6; }
+#captureSplitStatus { margin-inline-start: 4px; font-variant-numeric: tabular-nums; }
 </style>
 <h1 id="captureTitle">相机采集</h1>
 <div id="devices"></div>
@@ -44,6 +48,11 @@ details { margin: 6px 0; }
 <button id="nextGroup" hidden disabled>下一组（N）</button>
 <button id="pause" hidden>保存进度并暂停</button>
 <button id="finish">结束采集</button>
+<div id="captureSplitControls" role="group" aria-label="采集用途" hidden>
+    <button id="trainSplit" aria-pressed="false" hidden>标定组（T）</button>
+    <button id="validationSplit" aria-pressed="false" hidden>验证组（V）</button>
+    <span id="captureSplitStatus" role="status"></span>
+</div>
 <p id="status" role="status">点击「连接相机」开始预览。</p>
 <p id="groupStatus" role="status" hidden></p>
 <p id="markerSaveFeedback" role="status" hidden></p>
@@ -81,6 +90,10 @@ let videoRecording = false;
 const previousGroup = document.querySelector('#previousGroup');
 const nextGroup = document.querySelector('#nextGroup');
 const pause = document.querySelector('#pause');
+const captureSplitControls = document.querySelector('#captureSplitControls');
+const trainSplit = document.querySelector('#trainSplit');
+const validationSplit = document.querySelector('#validationSplit');
+const captureSplitStatus = document.querySelector('#captureSplitStatus');
 const groupStatus = document.querySelector('#groupStatus');
 const markerSaveFeedback = document.querySelector('#markerSaveFeedback');
 const markerRanges = document.querySelector('#markerRanges');
@@ -93,6 +106,7 @@ const log = document.querySelector('#cameraLog');
 const cameraControls = document.querySelector('#cameraControls');
 const stateLabel = document.querySelector('#cameraState');
 let busy = false, done = false, pausing = false;
+let splitTarget = null;
 let settingLocal = false, settingRemote = false;
 let controlSignature = '';
 let deviceSignature = '';
@@ -100,7 +114,8 @@ const inputs = new Map();
 const settingFeedback = document.querySelector('#settingFeedback');
 const settingLocked = () => settingLocal || settingRemote;
 function disableCameraActions() {
-    for (const button of [save, video, previousGroup, nextGroup, finish, connect, disconnect, ...document.querySelectorAll('#devices button')]) {
+    for (const button of [save, video, previousGroup, nextGroup, trainSplit, validationSplit, finish,
+            connect, disconnect, ...document.querySelectorAll('#devices button')]) {
         button.disabled = true;
     }
     pause.disabled = done || pausing;
@@ -108,9 +123,14 @@ function disableCameraActions() {
 }
 async function control(action, payload) {
     const wantsPause = action === 'pause';
+    const wantsSplit = action.startsWith('capture/split/');
     if (done || pausing || (!wantsPause && (busy || settingLocked() || (action === 'save' && save.disabled)))) return;
     if (wantsPause) pausing = pause.disabled = true;
     else busy = true;
+    if (wantsSplit) {
+        splitTarget = action.split('/').at(-1);
+        trainSplit.disabled = validationSplit.disabled = save.disabled = true;
+    }
     const setting = action === 'settings';
     if (setting) {
         settingLocal = true;
@@ -136,6 +156,7 @@ async function control(action, payload) {
             return;
         }
         done = action === 'finish' || action === 'pause';
+        if (wantsSplit) return;
         if (action === 'connect' || action === 'disconnect' || action.startsWith('group/')) {
             info.textContent = '请求已提交，处理结果见相机日志。';
             return;
@@ -143,6 +164,7 @@ async function control(action, payload) {
         info.textContent = action === 'pause' ? '正在保存采集进度…'
             : done ? '正在结束采集。请在工作台查看结果。' : '已请求采集。保存结果见画面计数。';
     } catch (error) {
+        if (wantsSplit) splitTarget = null;
         (setting ? settingFeedback : info).textContent = '请求失败：' + error.message;
     } finally {
         if (wantsPause) pausing = false;
@@ -155,11 +177,13 @@ save.onclick = () => control('save');
 video.onclick = () => control(videoRecording ? 'video/stop' : 'video/start');
 previousGroup.onclick = () => control('group/previous');
 nextGroup.onclick = () => control('group/next');
+trainSplit.onclick = () => control('capture/split/train');
+validationSplit.onclick = () => control('capture/split/test');
 pause.onclick = () => control('pause');
 finish.onclick = () => control('finish');
 connect.onclick = () => control('connect');
 disconnect.onclick = () => control('disconnect');
-bindCaptureShortcuts(save, nextGroup, previousGroup);
+bindCaptureShortcuts(save, nextGroup, previousGroup, trainSplit, validationSplit);
 function clearPreview(stream) {
     if (stream.active) stream.generation += 1;
     stream.active = false;
@@ -370,6 +394,23 @@ async function refresh() {
         settingRemote = Boolean(state.settings_pending);
         document.querySelector('#captureTitle').textContent = document.title = state.title || '相机采集';
         renderDevices(state.devices);
+        const split = state.capture_split;
+        if (!split || split.split === splitTarget) splitTarget = null;
+        captureSplitControls.hidden = trainSplit.hidden = validationSplit.hidden = !split;
+        if (split) {
+            const training = split.split === 'train';
+            trainSplit.setAttribute('aria-pressed', String(training));
+            validationSplit.setAttribute('aria-pressed', String(!training));
+            trainSplit.disabled = training || Boolean(splitTarget);
+            validationSplit.disabled = !training || Boolean(splitTarget);
+            const current = splitTarget
+                ? `正在切换至${splitTarget === 'train' ? '标定组' : '验证组'}`
+                : `当前：${training ? '标定组' : '验证组'}`;
+            const train = split.minimum_train_images ? `${split.train_images}/${split.minimum_train_images}` : split.train_images;
+            const validation = split.minimum_validation_images
+                ? `${split.validation_images}/${split.minimum_validation_images}` : split.validation_images;
+            captureSplitStatus.textContent = `${current} · 标定 ${train} 张 · 验证 ${validation} 张`;
+        }
         const group = state.group;
         previousGroup.hidden = nextGroup.hidden = !group;
         pause.hidden = !state.can_pause;
@@ -419,8 +460,8 @@ async function refresh() {
         stateLabel.textContent = ({disconnected:'已断开', connecting:'正在连接', connected:'已连接', disconnecting:'正在断开', failed:'连接失败'})[state.state];
         connect.disabled = connected || state.state === 'connecting' || state.state === 'disconnecting';
         disconnect.disabled = !connected;
-        save.disabled = !(state.can_save ?? state.has_frame);
-        finish.disabled = Boolean(group && !group.complete);
+        save.disabled = Boolean(splitTarget) || !(state.can_save ?? state.has_frame);
+        finish.disabled = Boolean(splitTarget || (group && !group.complete));
         if (state.has_frame && state.can_save === false && Object.keys(state.devices || {}).length > 1) {
             info.textContent = '单路预览可用。双目采集需在同一采集轮次取得两路图像。';
         }

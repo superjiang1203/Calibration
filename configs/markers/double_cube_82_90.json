@@ -41,7 +41,6 @@
     "min_groups": 6,
     "min_marker_views": 5,
     "min_pair_views": 3,
-    "validation_stride": 5,
     "max_pnp_rmse_px": 3.0,
     "max_board_pnp_rmse_px": 2.0,
     "vote_translation_ratio": 0.5,

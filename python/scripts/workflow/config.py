@@ -13,7 +13,7 @@ from ..session_storage import PROJECT_ROOT
 
 DEFAULT_CONFIG = PROJECT_ROOT / "configs" / "extrinsics" / "galaxy_vcamera_color.json"
 MODES = ("sensor_intrinsics", "sensor_extrinsics")
-CAPTURE_DEFAULTS = dict(target_count=40, preview_max_width=1400, preview_max_height=900,
+CAPTURE_DEFAULTS = dict(target_count=0, preview_max_width=1400, preview_max_height=900,
                         timeout_ms=1500, min_interval_seconds=1.0, max_pair_delta_ms=5.0)
 _LABEL = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}\Z")
 _PROFILE_KEYS = {
@@ -254,13 +254,13 @@ def load_config(path: Path | str | None = None) -> dict[str, Any]:
         _integer(capture_defaults[key], f"capture.{key}", 0 if key == "target_count" else 1)
     _number(capture_defaults["min_interval_seconds"], "capture.min_interval_seconds")
     _number(capture_defaults["max_pair_delta_ms"], "capture.max_pair_delta_ms", positive=True)
-    calibration_defaults = dict(model="standard", min_views=15, validation_stride=5, detect_max_dim=1600,
+    calibration_defaults = dict(model="standard", min_views=15, detect_max_dim=1600,
                                 max_rms_px=1.0, max_validation_rmse_px=2.0, reject_outliers=True,
                                 max_view_rmse_px=1.0, max_outlier_fraction=0.2, fixed_intrinsics={},
                                 use_known_intrinsics=None)
     calibration = _object(raw.get("calibration", {}), "calibration")
-    _keys(calibration, set(calibration_defaults) | {"_comment", "_comments"}, "calibration")
-    calibration_defaults.update(calibration)
+    _keys(calibration, set(calibration_defaults) | {"_comment", "_comments", "validation_stride"}, "calibration")
+    calibration_defaults.update({key: value for key, value in calibration.items() if key != "validation_stride"})
     if "use_known_intrinsics" in calibration and type(calibration["use_known_intrinsics"]) is not bool:
         raise ValueError("calibration.use_known_intrinsics must be a boolean")
     known = calibration_defaults["use_known_intrinsics"]
@@ -293,7 +293,6 @@ def load_config(path: Path | str | None = None) -> dict[str, Any]:
     if calibration_defaults["model"] not in ("standard", "rational"):
         raise ValueError("calibration.model must be standard or rational")
     _integer(calibration_defaults["min_views"], "calibration.min_views", 3)
-    _integer(calibration_defaults["validation_stride"], "calibration.validation_stride", 2)
     _integer(calibration_defaults["detect_max_dim"], "calibration.detect_max_dim", 1)
     for key in ("max_rms_px", "max_validation_rmse_px", "max_view_rmse_px"):
         _number(calibration_defaults[key], f"calibration.{key}", positive=True)

@@ -35,9 +35,9 @@ input[type=number]{width:7em}
 <section class="panel imu-options" aria-labelledby="mountTitle">
 <h3 id="mountTitle">IMU 安装旋转标定</h3>
 <p>保持相机固定。绕不同轴倾斜、滚转靶标，画面中保留至少两个非共面码，停稳约 1 秒后采样。</p>
-<p><button id="mountSample" onclick="mountCommand('sample',{split:mountPhase})" disabled>采集训练姿态（空格）</button>
-<button id="mountNext" onclick="mountCommand('next')" disabled>下一组：独立验证（N）</button>
-<button id="mountPrevious" onclick="mountCommand('previous')" hidden disabled>返回训练组</button>
+<p><button id="mountPrevious" onclick="mountCommand('previous')" aria-pressed="true" disabled>标定组（T）</button>
+<button id="mountNext" onclick="mountCommand('next')" aria-pressed="false">验证组（V）</button>
+<button id="mountSample" onclick="mountCommand('sample',{split:mountPhase})" disabled>采集标定姿态（空格）</button>
 <button id="mountSolve" onclick="mountCommand('solve')" disabled>求解并验证</button>
 <button id="mountFinish" onclick="mountCommand('finish')">保存数据并退出标定</button>
 <button id="mountReset" onclick="mountCommand('reset')" disabled>清空采样</button>
@@ -73,9 +73,10 @@ let mountCameraOpen = false;
 let mountCanSolve = false;
 let mountHasSamples = false;
 let mountPhase = 'train';
-let mountCanAdvance = false;
 let mountFinished = false;
-bindCaptureShortcuts(document.getElementById('mountSample'), document.getElementById('mountNext'));
+const mountValidation = document.getElementById('mountNext');
+const mountTraining = document.getElementById('mountPrevious');
+bindCaptureShortcuts(document.getElementById('mountSample'), mountValidation, mountTraining, mountTraining, mountValidation);
 
 function updateCameraControls() {
     const settingLocked = changingSetting || settingPendingRemote;
@@ -85,10 +86,11 @@ function updateCameraControls() {
     const canEdit = !mountFinished && !mountBusy && !settingLocked && !cameraCommandPending;
     const canCapture = mountCameraOpen && canEdit;
     document.getElementById('mountSample').disabled = !canCapture;
-    document.getElementById('mountNext').hidden = mountPhase === 'validation';
-    document.getElementById('mountNext').disabled = !canCapture || !mountCanAdvance;
-    document.getElementById('mountPrevious').hidden = mountPhase !== 'validation';
-    document.getElementById('mountPrevious').disabled = !canEdit;
+    const training = mountPhase === 'train';
+    mountTraining.setAttribute('aria-pressed', String(training));
+    mountValidation.setAttribute('aria-pressed', String(!training));
+    mountTraining.disabled = !canEdit || training;
+    mountValidation.disabled = !canEdit || !training;
     document.getElementById('mountFinish').disabled = !canEdit;
     document.getElementById('mountSolve').disabled = !canCapture || !mountCanSolve;
     document.getElementById('mountReset').disabled = !mountHasSamples || !canEdit;
@@ -197,12 +199,11 @@ async function command(path, body = {}) {
 function showMount(s) {
     mountFinished = Boolean(s.finished);
     mountPhase = s.phase;
-    mountCanAdvance = mountPhase === 'train' && s.training >= s.min_training;
-    mountCanSolve = mountPhase === 'validation' && s.validation >= s.min_validation;
+    mountCanSolve = s.training >= s.min_training && s.validation >= s.min_validation;
     mountHasSamples = Boolean(s.training || s.validation);
-    const group = mountPhase === 'train' ? '训练' : '验证';
+    const group = mountPhase === 'train' ? '标定' : '验证';
     document.getElementById('mountSample').textContent = `采集${group}姿态（空格）`;
-    const count = `${s.resumed ? '已载入旧样本 · ' : ''}当前：${group}组 · 训练 ${s.training}/${s.min_training} · 独立验证 ${s.validation}/${s.min_validation}`;
+    const count = `${s.resumed ? '已载入旧样本 · ' : ''}当前：${group}组 · 标定 ${s.training}/${s.min_training} · 独立验证 ${s.validation}/${s.min_validation}`;
     const checks = s.result;
     document.getElementById('mountReportPath').textContent = s.report_path
         ? `报告路径（执行主机） ${s.report_path}` : '';
@@ -247,8 +248,8 @@ async function mountCommand(action, body = {}) {
         if (!response.ok) throw new Error(data.error);
         showMount(data);
         if (action === 'sample') message.textContent = '已记录。换一个姿态，停稳后再采。';
-        if (action === 'next') message.textContent = '已进入独立验证组。请换一个未用于训练的姿态。';
-        if (action === 'previous') message.textContent = '已返回训练组，原有训练和验证数据均已保留。';
+        if (action === 'next') message.textContent = '已进入验证组。请使用不同于标定组的姿态。';
+        if (action === 'previous') message.textContent = '已进入标定组。';
         if (action === 'finish') message.textContent = data.has_data
             ? '数据已保存，相机和 IMU 预览正在退出。' : '本次未采样，正在退出预览。';
         if (action === 'solve') message.textContent = data.result.method === 'static_accelerometer_gravity'

@@ -201,8 +201,8 @@ class MountSession:
             raise ValueError("会话没有可继续使用的瑞芬重力样本。")
         self.samples = samples
         self.attempts = report["attempts"]
-        # Resume in training so a failed solve can be supplemented immediately.
-        self.phase = "train"
+        phase = report.get("phase")
+        self.phase = phase if phase in ("train", "validation") else "train"
         self.solve_error = report.get("solve_error")
         self.result = report.get("calibration")
         self.resumed = True
@@ -270,8 +270,6 @@ class MountSession:
         with self.lock:
             if self.phase != "train":
                 raise ValueError("已在验证组。")
-            if sum(row["split"] == "train" for row in self.samples) < MIN_TRAIN:
-                raise ValueError(f"训练组至少需要 {MIN_TRAIN} 个姿态。")
             self._change_phase("validation")
 
     def previous_group(self):

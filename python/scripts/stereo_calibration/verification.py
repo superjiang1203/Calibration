@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from ..sensor_intrinsics.fitting import verify_observations
-from .pairwise import _detect_image, _image_path, _load_manifest, _options, _select_order, _summary
+from .pairwise import _detect_image, _image_path, _load_manifest, _options, _select_order, _summary, _validation_images
 
 
 def _read_yaml(path, keys):
@@ -61,12 +61,15 @@ def _transform(path):
 
 
 def verify_session(session, calibration_dir, options, mode):
-    """Evaluate all usable images with fixed saved K/D/R/T; write no files."""
+    """Evaluate validation captures with fixed saved K/D/R/T; write no files."""
     session, calibration_dir = Path(session).resolve(), Path(calibration_dir).resolve()
     opts = _options(options)
     if mode not in {"sensor_intrinsics", "sensor_extrinsics"}:
         raise ValueError("Unsupported verification mode")
     raw, _, sensors, images, captures, pattern, objects, square = _load_manifest(session)
+    heldout = _validation_images(session, raw)
+    if heldout is not None and not heldout:
+        raise ValueError("The session has no validation images. Switch to the validation group and capture images first.")
     labels = [sensor["label"] for sensor in sensors]
     if mode == "sensor_extrinsics" and len(labels) != 2:
         raise ValueError("Extrinsic verification requires exactly two sensors")
@@ -80,6 +83,8 @@ def verify_session(session, calibration_dir, options, mode):
         accepted, seen = {}, set()
         for relative in images[label]:
             path, relative = _image_path(session, relative)
+            if heldout is not None and (label, relative) not in heldout:
+                continue
             if relative in seen:
                 print(f"{label}: {relative}: skipped verification image: duplicate_manifest_image")
                 continue
@@ -117,6 +122,8 @@ def verify_session(session, calibration_dir, options, mode):
                 print(f"{left} -> {right}: skipped verification pair: missing_sensor_image")
                 continue
             lp, rp = (_image_path(session, capture["images"][label])[1] for label in labels)
+            if heldout is not None and ((left, lp) not in heldout or (right, rp) not in heldout):
+                continue
             reason = None
             if (lp, rp) in seen:
                 reason = "duplicate_pair"

@@ -86,7 +86,7 @@ pre { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: a
 const byId = id => document.getElementById(id);
 document.addEventListener('keydown', event => {
     const workspace = byId('workspace');
-    if (workspace.hidden || !workspace.src || !['Space', 'KeyN', 'KeyP'].includes(event.code) ||
+    if (workspace.hidden || !workspace.src || !['Space', 'KeyN', 'KeyP', 'KeyT', 'KeyV'].includes(event.code) ||
             event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
             event.target.closest?.('input, textarea, select, button, a, [contenteditable]')) return;
     workspace.contentWindow?.postMessage({type: 'calibration-capture-shortcut', code: event.code},

@@ -78,13 +78,14 @@ class CaptureGroups:
     def set_camera(self, camera):
         self.k, self.d = camera['matrix'], camera['distortion']
 
-    def records(self, group):
+    def records(self, group, split=None):
         return [record for record in self.metadata['saved_views']
-                if record.get('capture_group', record['group']) == group]
+                if record.get('capture_group', record['group']) == group
+                and (split is None or record['split'] == split)]
 
     def placement_records(self):
         placement = self.metadata.get('capture_placement', self.index)
-        return [record for record in self.records(self.index) if record['group'] == placement]
+        return [record for record in self.records(self.index, 'train') if record['group'] == placement]
 
     def select_group(self, index):
         placements = (record['group'] for record in self.metadata['saved_views'])
@@ -123,13 +124,15 @@ class CaptureGroups:
             pairs = [planned[:3], planned[1:]]
         else:
             pairs = [planned]
-        ready = len(self.records(self.index)) >= minimum
-        ready_groups = sum(len(self.records(i)) >= self.options['min_group_views'] for i in range(len(self.plan)))
+        group_images = len(self.records(self.index, 'train'))
+        ready = group_images >= minimum
+        ready_groups = sum(len(self.records(i, 'train')) >= self.options['min_group_views']
+                           for i in range(len(self.plan)))
         total_train = sum(record['split'] == 'train' for record in saved)
         next_plan = groups[self.index + 1] if self.index + 1 < len(groups) else []
         extra = self.supplemental_plan(missing) if not next_plan and ready and missing else None
         return {
-            'group': self.index + 1, 'images': len(self.records(self.index)), 'minimum_images': minimum,
+            'group': self.index + 1, 'images': group_images, 'minimum_images': minimum,
             'minimum_groups': len(self.plan), 'ready_groups': ready_groups, 'total_groups': len(groups),
             'ready': ready, 'can_previous': self.index > 0,
             'can_advance': ready and bool(next_plan or extra),
@@ -156,8 +159,8 @@ class CaptureGroups:
         return coverage
 
     def qualified(self, group):
-        return {mid for mid, (train, test, angle) in self.coverage(group).items()
-                if train >= self.options['min_marker_views'] and test
+        return {mid for mid, (train, _, angle) in self.coverage(group).items()
+                if train >= self.options['min_marker_views']
                 and angle >= self.options['min_view_angle_deg']}
 
     def side_plan(self, handoff):
@@ -215,7 +218,7 @@ class CaptureGroups:
             return self.planned_status()
         qualified = self.qualified(self.index)
         previous = set().union(*(self.qualified(i) for i in range(self.index)))
-        records = self.records(self.index)
+        records = self.records(self.index, 'train')
         missing = sorted(self.ids - previous - qualified)
         train_total = sum(r['split'] == 'train' for r in self.metadata['saved_views'])
         bridge = qualified & previous
@@ -275,11 +278,18 @@ class CaptureGroups:
         return pose
 
     def measure(self, image, detector):
-        records = self.placement_records()
+        split = self.metadata['capture_split']
+        records = self.placement_records() if split == 'train' else []
         pose = self.board_pose(image, records)
         corners, _ = detect(image, detector)
         visible = {mid: corners[mid] for mid in sorted(self.ids & corners.keys())}
         status = self.status()
+        if split == 'test':
+            if len(visible) < 2:
+                raise ValueError('验证图片至少需要两个靶标码。')
+            return {'group': self.metadata.get('capture_placement', self.index),
+                    'capture_group': self.index, 'ids': list(visible),
+                    'ids_source': 'full_resolution', 'split': split}
         if self.plan:
             if not any(len(set(pool) & visible.keys()) >= 2 for pool in status['pair_candidates']):
                 raise ValueError(f'每帧需要在任一候选组合内拍到至少两个码：{status["pair_candidates"]}。')
@@ -321,7 +331,7 @@ class CaptureGroups:
         return {
             'group': self.metadata.get('capture_placement', self.index), 'capture_group': self.index,
             'ids': list(visible), 'ids_source': 'full_resolution',
-            'split': 'test' if (len(records) + 1) % self.options['validation_stride'] == 0 else 'train',
+            'split': split,
             'rays': measured, 'board_rotation': pose[:3, :3].tolist(),
             'camera_position': position.tolist(),
             'corner_rays': {mid: rays.tolist() for mid, rays in corner_rays.items()},
@@ -437,7 +447,8 @@ def _capture_session(config, session, camera, resume, view):
                 'sensors': [dict(sensor_record, image_directory=directory)],
                 'images': {'marker_camera': paths}, 'marker': config['marker'],
                 'camera_parameters_source': 'Vcamera SDK' if use_factory else str(config['camera_parameters']),
-                'camera_parameters': 'camera_params.yml', 'saved_views': [], 'calibration_complete': False}
+                'camera_parameters': 'camera_params.yml', 'saved_views': [], 'calibration_complete': False,
+                'capture_split': 'train'}
     if config.get('_config_path'):
         metadata['capture_config'] = str(config['_config_path'])
     if 'pivot_imu_setup' in config:
@@ -459,6 +470,20 @@ def _capture_session(config, session, camera, resume, view):
     else:
         if session.exists() and any(session.iterdir()):
             raise ValueError(f'Capture directory is not empty: {session}; use resume explicitly')
+    if 'capture_split' not in metadata:
+        # Older sessions labeled validation automatically. The original captures
+        # now stay in the calibration group until the operator captures validation.
+        metadata['capture_split'] = 'train'
+        if any(record.get('split') == 'test' for record in metadata['saved_views']):
+            metadata.pop('capture_supplement', None)
+        for record in metadata['saved_views']:
+            record['split'] = 'train'
+    split_counts = Counter(record['split'] for record in metadata['saved_views'])
+    view.capture_split = {
+        'split': metadata['capture_split'], 'train_images': split_counts['train'],
+        'validation_images': split_counts['test'],
+        **config.get('capture_split_minimum', {}),
+    }
     if pivot:
         metadata['calibration_type'] = capture_type
         for key in ('pivot_geometry', 'pivot_geometry_sha256', 'pivot_capture_options', 'pivot_imu_setup'):
@@ -508,7 +533,7 @@ def _capture_session(config, session, camera, resume, view):
             saved_marker['capture_side_ring'] = groups.side_ring
         if resume and not groups.plan:
             short = [i + 1 for i in range(groups.index)
-                     if len(groups.records(i)) < groups.options['min_group_views']]
+                     if len(groups.records(i, 'train')) < groups.options['min_group_views']]
             if short:
                 raise ValueError(f'已结束的组 {short} 未达到每组 {groups.options["min_group_views"]} 张有效图，请新建会话采集。')
         if resume and groups.plan and metadata.get('capture_supplement', {}).pop('open_group_on_resume', False):
@@ -529,6 +554,18 @@ def _capture_session(config, session, camera, resume, view):
             view.log('续拍当前组时请保持停拍时的摆位。切换组会新开一个摆位，再移动靶标。')
     frame_number = len(paths)
     title = 'Instrument calibration | SPACE save | Q / ESC finish'
+
+    def apply_capture_split():
+        split = view.take_capture_split()
+        if split is None or split == metadata['capture_split']:
+            return
+        metadata['capture_split'] = split
+        if paths:
+            write_json(session / 'capture_metadata.json', metadata)
+        view.capture_split = dict(view.capture_split, split=split)
+        view.marker_save_feedback = None
+        view.marker_distances = None
+        view.log('已切换到标定组。' if split == 'train' else '已切换到验证组。')
 
     def change_group(key):
         previous = key in (ord('p'), ord('P'))
@@ -597,6 +634,7 @@ def _capture_session(config, session, camera, resume, view):
         last_frame = started
         next_distance_update = started
         while True:
+            apply_capture_split()
             if view.pausable and view.pause.is_set():
                 metadata['capture_paused'] = True
                 if paths:
@@ -625,10 +663,11 @@ def _capture_session(config, session, camera, resume, view):
                 raise ValueError('Live image dimensions do not match camera calibration')
             preview, corners, duplicates = live_preview(image, detector, label_state=label_state)
             lines = [f'SPACE: save   Q/ESC: finish   Saved: {len(paths)}',
+                     f'T: calibration   V: validation   Current: {metadata["capture_split"]}',
                      f'Preview IDs: {sorted(corners)}', f'Observed IDs: {dict(sorted(seen.items()))}']
             if groups:
                 status = view.group_status
-                if last_frame >= next_distance_update:
+                if metadata['capture_split'] == 'train' and last_frame >= next_distance_update:
                     view.marker_distances = groups.live_distances(image, preview, corners)
                     next_distance_update = last_frame + 0.5
                 lines += [
@@ -650,7 +689,7 @@ def _capture_session(config, session, camera, resume, view):
                 elif not status['planned_ids']:
                     lines.append(f'Show top {groups.reference} + side' if not groups.index else
                                  f'Keep overlap with earlier groups: {status["previous"]}')
-                if not view.web and view.marker_distances['mm']:
+                if not view.web and view.marker_distances and view.marker_distances['mm']:
                     ranges = [f'{mid} ~{mm:.0f}' if mm is not None else f'{mid} --'
                               for mid, mm in view.marker_distances['mm'].items()]
                     lines.append('Marker range (mm): ' + ' / '.join(ranges))
@@ -664,6 +703,7 @@ def _capture_session(config, session, camera, resume, view):
                 cv2.putText(preview, line, (15, 28 + 28 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
             view.show(title, preview)
             key = view.key()
+            apply_capture_split()
             if key in (27, ord('q'), ord('Q')):
                 break
             if view.pausable and key in (ord('s'), ord('S')):
@@ -695,6 +735,7 @@ def _capture_session(config, session, camera, resume, view):
                     record = {'ids': list(visible), 'ids_source': 'full_resolution'}
                 else:
                     record = {'ids': sorted(visible), 'ids_source': 'preview'}
+                record['split'] = metadata['capture_split']
                 imu_capture = config.get('pivot_imu_capture')
                 if imu_capture is not None:
                     record['imu_tilt'] = imu_capture(timestamps['marker_camera'])
@@ -728,12 +769,15 @@ def _capture_session(config, session, camera, resume, view):
                     view.group_status = groups.status()
                     metadata['capture_complete'] = view.group_status['complete']
                 write_json(session / 'capture_metadata.json', metadata)
+                split_counts[record['split']] += 1
+                view.capture_split = dict(view.capture_split, train_images=split_counts['train'],
+                                          validation_images=split_counts['test'])
                 if len(paths) == 1:
                     print(f'Capture session: {session}', flush=True)
                 if groups or pivot:
                     view.marker_save_feedback = {'saved': True, 'message': f'已保存 {relative}'}
-                view.log(f'Saved {relative}: IDs={record["ids"]}; counts={dict(sorted(seen.items()))}')
-                if groups:
+                view.log(f'Saved {relative}: IDs={record["ids"]}; group={record["split"]}; counts={dict(sorted(seen.items()))}')
+                if groups and record['split'] == 'train':
                     status = view.group_status
                     if status['complete']:
                         view.log('Coverage complete. Finish capture to calibrate.')

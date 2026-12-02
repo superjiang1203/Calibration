@@ -77,8 +77,22 @@ def _capture_session(config, session_path, view):
     tracking_error = None
     arrivals = deque()
     preview_only = config['mode'] == 'camera_preview'
+    if not preview_only:
+        metadata.update(capture_split='train', saved_views=[])
+        view.capture_split = dict(split='train', train_images=0, validation_images=0)
     if view.web and preview_only and len(labels) == 1:
         view.video_directory = session
+
+    def apply_capture_split():
+        if preview_only:
+            return
+        split = view.take_capture_split()
+        if split is not None and split != metadata['capture_split']:
+            metadata['capture_split'] = split
+            view.capture_split = dict(view.capture_split, split=split)
+            if saved_batches:
+                write_json(session / 'capture_metadata.json', metadata)
+            view.log('已切换到标定组。' if split == 'train' else '已切换到验证组。')
 
     def on_read_error(adapter, group, error):
         failed.append((adapter, group))
@@ -88,11 +102,13 @@ def _capture_session(config, session_path, view):
         print('Space: save original images, including any detection failures for review. Q/Esc: finish.')
         if pattern:
             print('Stop the board and sensors before saving. For separate devices, exposure synchronization is not guaranteed.')
+            print('T switches to calibration captures; V switches to independent validation captures.')
         while True:
             if not view.video_requested.is_set() and view.video_writer is not None:
                 view.stop_video()
             if view.finish.is_set():
                 break
+            apply_capture_split()
             if not view.prepare_sources(adapters, groups):
                 arrivals.clear()
                 view.preview_timing = None
@@ -183,10 +199,12 @@ def _capture_session(config, session_path, view):
                     if found:
                         axis_scale = np.array([preview.shape[1] / gray.shape[1], preview.shape[0] / gray.shape[0]], np.float32)
                         draw_subpixel_corners(preview, corners * axis_scale)
-                    text = f"{label}: {'found' if found else 'not found'} / {len(metadata['images'][label])} saved"
+                    split_name = 'fit' if metadata['capture_split'] == 'train' else 'verify'
+                    text = f"{label}: {'found' if found else 'not found'} / {len(metadata['images'][label])} saved ({split_name})"
                     cv2.putText(preview, text, (15, 30), cv2.FONT_HERSHEY_SIMPLEX, .65, (180, 180, 180), 2)
                 view.show(name, preview)
             key = view.key()
+            apply_capture_split()
             if key in (27, ord('q'), ord('Q')):
                 break
             if key != ord(' '):
@@ -208,6 +226,9 @@ def _capture_session(config, session_path, view):
             capture = {'images': names, 'detection_found': detected,
                        'timestamp_basis': 'sensor_exposure' if synchronized else 'host_receive_or_device_mixed',
                        'timestamps_us': {label: timestamps[label] for label in names}}
+            if not preview_only:
+                capture['split'] = metadata['capture_split']
+                metadata['saved_views'].append(capture)
             if len(names) == 2:
                 # Compare device timestamps only within a synchronized IR pipeline.
                 capture['capture_delta_ms'] = abs(timestamps[labels[1]] - timestamps[labels[0]]) / 1000 if synchronized else None
@@ -226,11 +247,14 @@ def _capture_session(config, session_path, view):
             if not saved_batches:
                 print(f'Capture session: {session}', flush=True)
             saved_batches += 1
+            if not preview_only:
+                counter = 'train_images' if capture['split'] == 'train' else 'validation_images'
+                view.capture_split = dict(view.capture_split, **{counter: view.capture_split[counter] + 1})
             last_saved = time.monotonic()
             missing = [label for label, found in detected.items() if not found]
             print(f'Saved capture {saved_batches}'
                   + (f'; detection not found: {missing or "none"}; paired captures: {len(metadata["pairs"])}' if pattern else ''))
-            count = settings.get('target_count', 40)
+            count = settings.get('target_count', 0)
             if count and saved_batches >= count:
                 break
     finally:

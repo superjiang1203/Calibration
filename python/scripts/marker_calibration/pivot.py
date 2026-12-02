@@ -15,6 +15,10 @@ from .geometry import MARKER_OBSERVATION_LIMIT_PX, filter_view_markers, marker_p
 from .marker_io import create_detector, detect, load_camera
 
 
+MIN_PIVOT_TRAIN_IMAGES = 12
+MIN_PIVOT_VALIDATION_IMAGES = 6
+
+
 def solve_pivot(rotations, translations, robust_mm):
     # R_i @ offset + t_i = center. Eliminate center to check observability.
     motion = (rotations - rotations.mean(axis=0)).reshape(-1, 3)
@@ -159,6 +163,10 @@ def run_configured(command, config_path, session=None, *, geometry=None, camera_
             capture_type="marker_pivot",
             pivot_geometry=str(geometry),
             pivot_geometry_sha256=geometry_hash,
+            capture_split_minimum={
+                "minimum_train_images": MIN_PIVOT_TRAIN_IMAGES,
+                "minimum_validation_images": MIN_PIVOT_VALIDATION_IMAGES,
+            },
         )
         if "intrinsics" in config:
             capture_config["camera_parameters"] = (
@@ -198,7 +206,8 @@ def run_configured(command, config_path, session=None, *, geometry=None, camera_
         else:
             camera = load_camera(camera_path) if camera_path else None
             session = timestamp_directory(PROJECT_ROOT / "data", create=False)
-        print("竖轴采集要求相机和固定支点保持原位。空格保存，S 暂停，Q 结束采集。", flush=True)
+        print("竖轴采集要求相机和固定支点保持原位。T 切换标定组，V 切换验证组，"
+              "空格保存，S 暂停，Q 结束采集。", flush=True)
         if imu_mount is not None:
             from ..imu_calibration.alignment import load_mount
             from .pivot_imu import sample_imu
@@ -281,15 +290,23 @@ def main(argv=None):
         metadata = json.loads(
             (args.session / "capture_metadata.json").read_text(encoding="utf-8-sig")
         )
-        paths = [args.session / p for p in metadata["images"]["marker_camera"]]
+        image_names = metadata["images"]["marker_camera"]
+        paths = [args.session / name for name in image_names]
         if len({p.resolve() for p in paths}) != len(paths):
             parser.error("duplicate capture paths in session")
-        split = len(paths) * 3 // 4
-        paths_train, paths_test = paths[:split], paths[split:]
+        if "capture_split" in metadata:
+            splits = {row["image"]: row.get("split") for row in metadata["saved_views"]}
+            if any(splits.get(name) not in ("train", "test") for name in image_names):
+                parser.error("会话中有图像缺少标定或验证分组。")
+            paths_train = [path for name, path in zip(image_names, paths) if splits[name] == "train"]
+            paths_test = [path for name, path in zip(image_names, paths) if splits[name] == "test"]
+            split_method = "explicit_session_split"
+        else:
+            paths_train, paths_test = paths, []
+            split_method = "legacy_all_calibration"
         args.intrinsics = args.intrinsics or args.session / metadata.get(
             "camera_parameters", "camera_params.yml"
         )
-        split_method = "same_session_chronological_last_quarter_held_out"
     else:
         if not all((args.train, args.validate, args.intrinsics)):
             parser.error("use --session or supply --train, --validate and --intrinsics")
@@ -400,9 +417,10 @@ def main(argv=None):
             "train_accepted": len(train), "validation_accepted": len(test),
             "train_rejected": train_rejected, "validation_rejected": test_rejected,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
-    if len(train) < 12 or len(test) < 6:
-        reason = (f"有效帧不足。训练 {len(train)}/12 张，验证 {len(test)}/6 张。"
-                  "请继续采集清晰、停稳且能同时看见至少两个码的图片。")
+    if len(train) < MIN_PIVOT_TRAIN_IMAGES or len(test) < MIN_PIVOT_VALIDATION_IMAGES:
+        reason = (f"有效帧不足。标定组 {len(train)}/{MIN_PIVOT_TRAIN_IMAGES} 张，"
+                  f"验证组 {len(test)}/{MIN_PIVOT_VALIDATION_IMAGES} 张。"
+                  "请切换到缺图的组，补采清晰、停稳且能看到至少两个码的图片。")
         from ..session_storage import write_json
 
         write_json(args.output / "pivot_calibration_quality.json", {

@@ -54,6 +54,8 @@ class CaptureView:
         self.previous_group = Event()
         self.next_group = Event()
         self.group_status = None
+        self.capture_split = None
+        self._requested_capture_split = None
         self.marker_distances = None
         self.marker_save_feedback = None
         self.server = None
@@ -71,7 +73,24 @@ class CaptureView:
         self.connection_pending = False
 
     def can_save(self):
-        return len(self.frames) >= self.required_frames and self.pair_ready is not False
+        return (len(self.frames) >= self.required_frames and self.pair_ready is not False
+                and self._requested_capture_split is None)
+
+    def request_capture_split(self, split):
+        with self.lock:
+            if self.capture_split is None or self._requested_capture_split is not None or self.save.is_set():
+                return False
+            if split != self.capture_split["split"]:
+                self._requested_capture_split = split
+            return True
+
+    def take_capture_split(self):
+        with self.lock:
+            requested = self._requested_capture_split
+            if requested is not None:
+                self.capture_split = dict(self.capture_split, split=requested)
+                self._requested_capture_split = None
+            return requested
 
     def log(self, message):
         with self.lock:
@@ -126,6 +145,7 @@ class CaptureView:
                             imu_alignment=view.imu_alignment,
                             tip_roi_enabled=view.tip_roi_enabled,
                             group=view.group_status,
+                            capture_split=view.capture_split,
                             can_pause=view.pausable or view.group_status is not None,
                             marker_distances=view.marker_distances,
                             marker_save_feedback=view.marker_save_feedback,
@@ -158,6 +178,14 @@ class CaptureView:
             def do_POST(self):
                 if view.settings_pending and self.path != "/pause":
                     self.send_error(409, "Waiting for camera setting readback")
+                    return
+                if self.path in ("/capture/split/train", "/capture/split/test"):
+                    split = self.path.rsplit("/", 1)[-1]
+                    if not view.request_capture_split(split):
+                        self.send_error(409, "Capture split unavailable or capture pending")
+                        return
+                    self.send_response(204)
+                    self.end_headers()
                     return
                 if self.path in ("/connect", "/disconnect", "/settings"):
                     payload = None
@@ -209,8 +237,16 @@ class CaptureView:
                 ):
                     self.send_error(404)
                     return
-                if self.path == "/save" and not view.can_save():
-                    self.send_error(409, "Waiting for all required camera frames")
+                if self.path == "/save":
+                    with view.lock:
+                        ready = view.can_save()
+                        if ready:
+                            view.save.set()
+                    if not ready:
+                        self.send_error(409, "Waiting for all required camera frames or split change")
+                        return
+                    self.send_response(204)
+                    self.end_headers()
                     return
                 group_controls = {"/group/previous": "can_previous", "/group/next": "can_advance"}
                 if self.path in group_controls:
@@ -239,7 +275,7 @@ class CaptureView:
                     self.send_response(204)
                     self.end_headers()
                     return
-                event = {"/save": view.save, "/pause": view.pause, "/finish": view.finish}[self.path]
+                event = view.pause if self.path == "/pause" else view.finish
                 self.send_response(204)
                 self.end_headers()
                 event.set()
@@ -512,6 +548,13 @@ class CaptureView:
                         self.pause.set()
                         return -1
                     return 27
+            if self.capture_split is not None:
+                if key in (ord("t"), ord("T")):
+                    self.request_capture_split("train")
+                    return -1
+                if key in (ord("v"), ord("V")):
+                    self.request_capture_split("test")
+                    return -1
             return key
 
         if self.finish.is_set():

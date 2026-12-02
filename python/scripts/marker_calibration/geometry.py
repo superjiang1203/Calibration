@@ -306,6 +306,42 @@ def filter_view_markers(corners, geometry, camera, seed=None):
     return retained, None, rejected
 
 
+def validate_held_markers(views, geometry, camera):
+    """Validate fixed corner geometry with each tested marker excluded from pose fitting."""
+    observations, skipped = [], []
+    for view in views:
+        corners = view['corners']
+        info = {'image': view['image'], 'group': view.get('group', 0), 'split': 'test'}
+        if len(corners) < 2:
+            skipped.append(dict(info, reason='fewer_than_two_detected_ids'))
+            continue
+        for mid, measured in corners.items():
+            measured = np.asarray(measured)
+            support = {key: pixels for key, pixels in corners.items() if key != mid}
+            if len(support) == 1:
+                solution = marker_pose_consensus(support, geometry, camera)
+            else:
+                support, solution, _ = filter_view_markers(support, geometry, camera)
+            if solution is None or any(value >= MARKER_OBSERVATION_LIMIT_PX for value in solution[1].values()):
+                skipped.append(dict(info, id=mid, reason='no_consistent_support_pose'))
+                continue
+            pose, support_rms = solution
+            points = geometry[mid]
+            predicted = project(points, pose, camera)
+            delta = np.linalg.norm(predicted - measured, axis=1)
+            if not np.isfinite(delta).all():
+                skipped.append(dict(info, id=mid, reason='nonfinite_projection'))
+                continue
+            supporting_points = np.concatenate([geometry[key] for key in support])
+            planar = np.linalg.matrix_rank(supporting_points - supporting_points.mean(axis=0), tol=1e-3) < 3
+            observations.append(dict(info, id=mid, measured=measured.tolist(), predicted=predicted.tolist(),
+                                     corner_errors_px=delta.tolist(), rmse_px=float(np.sqrt(np.mean(delta**2))),
+                                     positive_depth=bool(np.all(transform(pose, points)[:, 2] > 0)),
+                                     support_ids=sorted(support), support_rmse_px=support_rms,
+                                     support_pose_may_be_ambiguous=bool(planar)))
+    return observations, skipped
+
+
 def check_coverage(views, marker_ids, reference, options, *, connectivity_views=None):
     counts = Counter(mid for view in views for mid in view['corners'] if mid in marker_ids)
     insufficient = {mid: counts[mid] for mid in marker_ids if counts[mid] < options['min_marker_views']}
@@ -407,11 +443,9 @@ def residual_records(views, geometry, poses, camera):
 
 def calibrate(views, marker_ids, reference, length, camera, options, *, model='square'):
     rectangular = model == 'rectangle'
-    # Reserve complete images before geometric initialization, voting, or fitting.
-    validation = [view for i, view in enumerate(views) if (i + 1) % options['validation_stride'] == 0]
-    training = [view for i, view in enumerate(views) if (i + 1) % options['validation_stride'] != 0]
-    if not validation:
-        raise ValueError('No held-out validation images; capture more views')
+    validation = [view for view in views if view.get('split') == 'test']
+    training = [view for view in views if view.get('split', 'train') == 'train']
+    check_coverage(training, marker_ids, marker_ids[0] if reference is None else reference, options)
     marker_poses, reference, initialization = initialize(training, marker_ids, length, camera, options, reference)
     geometry = {mid: transform(pose, rectangle(length, length)) for mid, pose in marker_poses.items()}
     poses, usable, failed_initialization = [], [], []
@@ -450,13 +484,9 @@ def calibrate(views, marker_ids, reference, length, camera, options, *, model='s
     marker_poses, dimensions, geometry, poses, shape_report = optimize(
         usable, marker_poses, poses, dimensions, reference, camera, options, True, rectangular)
     final_records = residual_records(usable, geometry, poses, camera)
-    validation_records, validation_failures = [], []
-    for view in validation:
-        pose = estimate_view(view, geometry, camera, options, rectangular=rectangular)
-        if pose is None:
-            validation_failures.append(view['image'])
-        else:
-            validation_records.extend(residual_records([view], geometry, [pose], camera))
+    validation_records, validation_skips = validate_held_markers(validation, geometry, camera)
+    for record in validation_records:
+        record['marker_id'] = record['id']
     # Measure actual viewing direction diversity for every marker in its local frame.
     diversity = {}
     for mid in marker_ids:
@@ -478,22 +508,26 @@ def calibrate(views, marker_ids, reference, length, camera, options, *, model='s
         'outlier_fraction': outlier_limit_ok,
         'training_reprojection': all(r['rmse_px'] <= options['max_observation_rmse_px'] for r in final_records),
         'positive_depth': all(r['positive_depth'] for r in final_records + validation_records),
-        'validation_complete': not validation_failures and bool(validation_records),
-        'validation_marker_coverage': set(r['marker_id'] for r in validation_records) == set(marker_ids),
-        'validation_reprojection': bool(validation_records) and all(r['rmse_px'] <= options['max_validation_rmse_px'] for r in validation_records),
+        'validation_complete': not validation_skips and bool(validation_records) if validation else None,
+        'validation_marker_coverage': set(r['marker_id'] for r in validation_records) == set(marker_ids) if validation else None,
+        'validation_reprojection': bool(validation_records) and all(
+            r['rmse_px'] <= options['max_validation_rmse_px'] for r in validation_records) if validation else None,
         'viewing_diversity': all(angle >= options['min_view_angle_deg'] for angle in diversity.values()),
         'length_bounds_inactive': all(options['min_length_ratio'] * 1.001 < ratio < options['max_length_ratio'] / 1.001 for ratio in ratios),
     }
-    report = {'passed': all(checks.values()), 'checks': checks, 'reference_marker_id': reference,
+    report = {'passed': all(value is not False for value in checks.values()), 'checks': checks, 'reference_marker_id': reference,
               'reference_marker_length_mm': length, 'scale_source': 'fixed_reference_marker_length',
               'geometry_model': model,
               'initialization': initialization, 'failed_training_initialization': failed_initialization,
               'training_image_count': len(usable), 'validation_image_count': len(validation),
+              'validation_mode': 'explicit_capture_leave_one_id',
+              'validation_evaluated_images': len({record['image'] for record in validation_records}),
               'stages': {'rigid_ba': rigid_report, f'initial_{model}_ba': scale_report, f'independent_{model}_ba': shape_report},
               'outlier_threshold_px': threshold, 'outlier_candidates': rejected,
               'outliers_removed': bool(rejected and outlier_limit_ok),
               'training_observations': final_records, 'validation_observations': validation_records,
-              'failed_validation_images': validation_failures, 'view_angle_range_deg': diversity,
+              'failed_validation_images': sorted({record['image'] for record in validation_skips}),
+              'validation_skips': validation_skips, 'view_angle_range_deg': diversity,
               'marker_lengths_mm': lengths}
     if rectangular:
         report['reference_marker_width_mm'] = length

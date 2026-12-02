@@ -18,7 +18,7 @@ from ..workflow.config import PROJECT_ROOT, validate_sensor_profile
 DEFAULT_CONFIG = PROJECT_ROOT / 'configs' / 'markers' / 'double_cube_82_90.json'
 DEFAULT_OPTIONS = {
     'min_views': 15, 'min_group_views': 10, 'min_groups': 5, 'min_marker_views': 5, 'min_pair_views': 3,
-    'validation_stride': 5, 'max_pnp_rmse_px': 3.0, 'max_board_pnp_rmse_px': 2.0,
+    'max_pnp_rmse_px': 3.0, 'max_board_pnp_rmse_px': 2.0,
     'vote_translation_ratio': 0.5, 'vote_rotation_deg': 25.0,
     'loss_scale_px': 1.0, 'max_observation_rmse_px': 2.0,
     'max_validation_rmse_px': 3.0, 'max_outlier_fraction': 0.2,
@@ -92,19 +92,19 @@ def load_config(path):
     if reference is None and (model == 'rectangle' or count != 9):
         raise ValueError('Set marker.reference_marker_id explicitly for this target')
     options = config.get('calibration', {})
-    if not isinstance(options, dict) or set(options) - set(DEFAULT_OPTIONS):
+    if not isinstance(options, dict) or set(options) - (set(DEFAULT_OPTIONS) | {'validation_stride'}):
         raise ValueError('Unknown marker calibration options')
-    options = dict(DEFAULT_OPTIONS, **options)
+    options = dict(DEFAULT_OPTIONS, **{key: value for key, value in options.items() if key != 'validation_stride'})
     for key, value in options.items():
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or value <= 0:
             raise ValueError(f'{key} must be positive and finite')
-    for key in ('min_views', 'min_group_views', 'min_groups', 'min_marker_views', 'min_pair_views', 'validation_stride', 'max_nfev'):
+    for key in ('min_views', 'min_group_views', 'min_groups', 'min_marker_views', 'min_pair_views', 'max_nfev'):
         if type(options[key]) is not int:
             raise ValueError(f'{key} must be an integer')
-    if options['validation_stride'] < 2 or options['min_views'] < 3 or options['min_marker_views'] < 3 or options['min_pair_views'] < 2:
-        raise ValueError('Insufficient coverage or validation settings')
-    if options['min_group_views'] < max(4, options['validation_stride']):
-        raise ValueError('min_group_views must allow training and at least one held-out view')
+    if options['min_views'] < 3 or options['min_marker_views'] < 3 or options['min_pair_views'] < 2:
+        raise ValueError('Insufficient coverage settings')
+    if options['min_group_views'] < 4:
+        raise ValueError('min_group_views must be at least 4')
     groups = marker.get('capture_groups')
     layers = marker.get('capture_layers')
     if layers is not None:
@@ -271,13 +271,18 @@ def detect_session(session, config, camera, output):
     session = Path(session)
     metadata_file = session / 'capture_metadata.json'
     group_data = {}
+    capture_split = None
     if metadata_file.is_file():
         metadata = json.loads(metadata_file.read_text(encoding='utf-8-sig'))
         images = metadata.get('images', {})
-        if 'capture_group' in metadata:
+        capture_split = metadata.get('capture_split')
+        if 'capture_group' in metadata or capture_split is not None:
             group_data = {(session / record['image']).resolve():
-                          {'group': record['group'], 'split': record['split']}
+                          {'group': record.get('group', 0),
+                           'split': record['split'] if capture_split is not None else 'train'}
                           for record in metadata['saved_views']}
+            if any(entry['split'] not in ('train', 'test') for entry in group_data.values()):
+                raise ValueError('Invalid calibration or validation split in capture metadata')
         if not isinstance(images, dict) or len(images) != 1:
             raise ValueError('Select one raw sensor image directory, or a marker capture session')
         paths = [(session / name).resolve() for name in next(iter(images.values()))]
@@ -290,12 +295,12 @@ def detect_session(session, config, camera, output):
     detector, views, records = create_detector(config['marker']['dictionary']), [], []
     preview_dir = output / 'detections'
     for path in paths:
-        if group_data and path not in group_data:
+        if (group_data or capture_split is not None) and path not in group_data:
             raise ValueError(f'Grouped image is missing its capture metadata: {path}')
         placement = group_data.get(path, {})
         image = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_UNCHANGED)
         if image is None:
-            records.append({'image': str(path), 'error': 'unreadable'})
+            records.append({'image': str(path), **placement, 'error': 'unreadable'})
             continue
         size = [image.shape[1], image.shape[0]]
         if size != camera['image_size']:
@@ -314,9 +319,13 @@ def detect_session(session, config, camera, output):
         write_image(preview_dir / (path.stem + '.png'), preview)
         print(f'{path.name}: IDs={sorted(corners)}', flush=True)
     counts = Counter(mid for view in views for mid in view['corners'])
+    training_counts = Counter(mid for view in views if view.get('split', 'train') == 'train'
+                              for mid in view['corners'])
     ids = config['marker']['ids']
-    discovered = sorted(mid for mid, count in counts.items() if count >= config['calibration']['min_marker_views'])
+    discovered = sorted(mid for mid, count in training_counts.items()
+                        if count >= config['calibration']['min_marker_views'])
     detection_report = {'dictionary': config['marker']['dictionary'], 'id_image_counts': dict(sorted(counts.items())),
+                        'training_id_image_counts': dict(sorted(training_counts.items())),
                         'candidate_ids': discovered, 'images': records}
     write_json(output / 'marker_detections.json', detection_report)
     if ids is None:

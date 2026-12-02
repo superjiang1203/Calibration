@@ -57,20 +57,13 @@ def calibrate_rectangles(views, ids, marker, camera, options, output):
     print(f'棋盘 PnP 筛选保留 {len(frames)}/{len(views)} 张。'
           f'棋盘角点不完整 {len(missing_board)} 张，PnP 未通过 {len(rejected_pnp)} 张。'
           '详见 checkerboard_observations.json。', flush=True)
-    result = fit_rectangles(frames, ids, marker, board, camera, options, output)
-    if result[3]["export_allowed"] or not result[3]["validation_image_count"]:
-        return result
-    # The independent evaluation belongs to the first fit. Use all available
-    # views for the final fit when training coverage would prevent export.
-    b.write_json(output / "marker_holdout_quality.json", result[3])
-    print("训练覆盖不足，使用全部有效图重新拟合。留出检查报告单独保存。", flush=True)
-    return fit_rectangles(frames, ids, marker, board, camera, options, output, use_all_views=True)
+    return fit_rectangles(frames, ids, marker, board, camera, options, output)
 
 
-def fit_rectangles(views, ids, marker, board, camera, options, output, *, use_all_views=False):
+def fit_rectangles(views, ids, marker, board, camera, options, output):
     from .geometry import (
         MARKER_OBSERVATION_LIMIT_PX, MIN_EXPORT_MARKER_IMAGES,
-        connected, filter_view_markers, marker_pose_consensus,
+        connected, filter_view_markers, marker_pose_consensus, validate_held_markers,
     )
     from .planar import PlanarJointProblem, errors, rectangle_shape
 
@@ -78,14 +71,11 @@ def fit_rectangles(views, ids, marker, board, camera, options, output, *, use_al
     k, d = camera["matrix"], camera["distortion"]
     frames, dropped, rejected = [], [], []
     target_ids = set(ids)
-    seen_per_group = Counter()
     limit = MARKER_OBSERVATION_LIMIT_PX
     minimum = MIN_EXPORT_MARKER_IMAGES
     for view in views:
         group = view.get("group", 0)
-        seen_per_group[group] += 1
-        default_split = "test" if seen_per_group[group] % options["validation_stride"] == 0 else "train"
-        split = "train" if use_all_views else view.get("split", default_split)
+        split = view.get("split", "train")
         corners = {mid: points for mid, points in view["corners"].items() if mid in target_ids}
         if len(corners) < 2:
             dropped.append({"image": view["image"], "group": group, "split": split,
@@ -126,9 +116,11 @@ def fit_rectangles(views, ids, marker, board, camera, options, output, *, use_al
             "minimum_export_training_images_per_id": minimum,
             "training_marker_rmse_limit_px": limit,
             "valid_training_images_per_id": totals, "supplement_ids": supplement,
-            "disconnected_ids": disconnected, "fit_uses_all_views": use_all_views,
+            "disconnected_ids": disconnected, "fit_uses_all_views": not test,
             "reference_marker_id": reference, "training_image_count": len(train),
             "validation_image_count": len(test), "validation_observations": [],
+            "validation_mode": "explicit_capture_leave_one_id",
+            "validation_evaluated_images": 0,
             "stages": {"rectangle_fit_passes": stages},
             "marker_filter": {"rejected_training_marker_count": len(rejected),
                               "dropped_frame_count": len(dropped), "details": "marker_filter.json"},
@@ -138,7 +130,7 @@ def fit_rectangles(views, ids, marker, board, camera, options, output, *, use_al
     totals, supplement, disconnected = coverage(triangulation=True)
     if supplement:
         return incomplete(totals, supplement, disconnected)
-    b.orient_boards(frames, board, k, d, poses_estimated=True)
+    b.orient_boards(train, board, k, d, poses_estimated=True)
     tools = {"C": ids}
     try:
         poses, lengths, placements, _ = b.init_geometry(
@@ -222,8 +214,7 @@ def fit_rectangles(views, ids, marker, board, camera, options, output, *, use_al
     training = errors(train, points, placements, k, d, camera_map)
     for record in training:
         record["pnp_rmse_px"] = marker_rms[record["image"], record["id"]]
-    test = [frame for frame in test if (frame["group"], "C") in placements]
-    validation = errors(test, points, placements, k, d)
+    validation, validation_skips = validate_held_markers(test, points, camera)
     board_residuals = []
     for frame in train + test:
         pose = camera_map.get(frame["image"], frame["camera"])
@@ -249,24 +240,29 @@ def fit_rectangles(views, ids, marker, board, camera, options, output, *, use_al
         "solver_converged": stage["success"],
         "training_reprojection": all(r["rmse_px"] <= options["max_observation_rmse_px"] for r in training),
         "training_marker_pnp": all(r["pnp_rmse_px"] < limit for r in training),
-        "validation_reprojection": bool(validation) and all(r["rmse_px"] <= options["max_validation_rmse_px"] for r in validation),
-        "validation_marker_coverage": {r["id"] for r in validation} == set(ids),
+        "validation_reprojection": bool(validation) and all(
+            r["rmse_px"] <= options["max_validation_rmse_px"] for r in validation) if test else None,
+        "validation_marker_coverage": {r["id"] for r in validation} == set(ids) if test else None,
+        "validation_complete": not validation_skips and bool(validation) if test else None,
         "checkerboard_reprojection": worst_board["rmse_px"] <= options["max_observation_rmse_px"],
         "positive_depth": all(r["positive_depth"] for r in training + validation),
         "viewing_diversity": all(angle >= options["min_view_angle_deg"] for angle in angles.values()),
         "dimension_bounds_inactive": all(2.002 < value < 59.94 for size in dimensions.values() for value in size.values()),
     }
-    group_counts = Counter(frame["group"] for frame in train + test)
+    group_counts = Counter(frame["group"] for frame in train)
     report = {
-        "passed": all(checks.values()), "checks": checks, "geometry_model": "rectangle",
+        "passed": all(value is not False for value in checks.values()), "checks": checks, "geometry_model": "rectangle",
         "export_allowed": True, "minimum_export_training_images_per_id": minimum,
         "training_marker_rmse_limit_px": limit,
-        "valid_training_images_per_id": totals, "supplement_ids": {}, "fit_uses_all_views": use_all_views,
+        "valid_training_images_per_id": totals, "supplement_ids": {}, "fit_uses_all_views": not test,
         "reference_marker_id": reference, "reference_marker_length_fixed": False,
         "checkerboard": marker["checkerboard"], "marker_dimensions_mm": dimensions,
         "maximum_checkerboard_rmse_px": worst_board["rmse_px"],
         "checkerboard_observations": board_residuals, "view_angle_range_deg": angles,
         "training_image_count": len(train), "validation_image_count": len(test),
+        "validation_mode": "explicit_capture_leave_one_id",
+        "validation_evaluated_images": len({record["image"] for record in validation}),
+        "validation_skips": validation_skips,
         "groups": {group: {"images": count, "target_to_board": placements[group, "C"].tolist()}
                    for group, count in group_counts.items()},
         "stages": {"rectangle_joint_ba": stage, "rectangle_fit_passes": stages},

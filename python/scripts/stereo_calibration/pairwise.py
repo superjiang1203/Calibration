@@ -91,16 +91,47 @@ def _load_manifest(session):
     return raw, source, sensors, images, pairs, pattern, objects, float(board["square_size_mm"])
 
 
+def _validation_images(session, metadata):
+    """Resolve the explicit split for every saved image; legacy images are unlabelled."""
+    if "capture_split" not in metadata:
+        return None
+    views = metadata.get("saved_views")
+    if metadata["capture_split"] not in ("train", "test") or not isinstance(views, list):
+        raise ValueError("Explicit capture groups require a valid capture_split and saved_views")
+    declared = {(label, _image_path(session, name)[1])
+                for label, names in metadata["images"].items() for name in names}
+    splits = {}
+    for view in views:
+        if not isinstance(view, dict) or view.get("split") not in ("train", "test"):
+            raise ValueError("Every explicit capture must identify its calibration or validation group")
+        names = view.get("images")
+        if not isinstance(names, dict) or not names:
+            raise ValueError("Every grouped capture must declare its sensor images")
+        for label, name in names.items():
+            key = (label, _image_path(session, name)[1])
+            if key not in declared or key in splits:
+                raise ValueError(f"Unknown or duplicate grouped capture image: {label}/{name}")
+            splits[key] = view["split"]
+    if set(splits) != declared:
+        raise ValueError("All saved images must belong to a calibration or validation group")
+    for pair in metadata["pairs"]:
+        roles = {splits[label, _image_path(session, name)[1]] for label, name in pair["images"].items()}
+        if len(roles) != 1:
+            raise ValueError("A synchronized pair cannot mix calibration and validation images")
+    return {key for key, split in splits.items() if split == "test"}
+
+
 def _options(options):
-    result = {"model": "standard", "min_views": 15, "validation_stride": 5,
+    result = {"model": "standard", "min_views": 15,
               "detect_max_dim": 1600, "max_rms_px": 1.0, "max_validation_rmse_px": 2.0,
               "max_pair_delta_ms": 5.0, "reject_outliers": True,
               "max_view_rmse_px": 1.0, "max_outlier_fraction": 0.2}
     result.update(options or {})
-    for key in ("min_views", "validation_stride", "detect_max_dim"):
+    result.pop("validation_stride", None)  # Older configs used an automatic split.
+    for key in ("min_views", "detect_max_dim"):
         result[key] = int(result[key])
-    if result["min_views"] < 3 or result["validation_stride"] < 2 or result["detect_max_dim"] < 1:
-        raise ValueError("min_views >=3, validation_stride >=2, detect_max_dim >=1 are required")
+    if result["min_views"] < 3 or result["detect_max_dim"] < 1:
+        raise ValueError("min_views >=3 and detect_max_dim >=1 are required")
     for key in ("max_rms_px", "max_validation_rmse_px", "max_pair_delta_ms", "max_view_rmse_px"):
         result[key] = float(result[key])
         if not np.isfinite(result[key]) or result[key] <= 0:
@@ -383,12 +414,19 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                        else "factory_and_known_intrinsics" if opts.get("use_known_intrinsics") is True else "legacy_mixed")
     print(f"Intrinsic calibration strategy: {intrinsics_mode}")
     raw, manifest, sensors, images, captures, pattern, objects, square = _load_manifest(session)
+    grouped_validation = _validation_images(session, raw)
+    heldout = grouped_validation or set()
+    split_method = "explicit_capture_groups" if grouped_validation is not None else "unlabelled_all_training"
+    if not heldout:
+        print("No explicit validation captures. All images are assigned to calibration. "
+              "Collect validation images in the validation group to export a verified calibration.")
     if mode == "sensor_intrinsics" and any(sensor.get("sensor_type") in {"vcamera", "orbbec"} for sensor in sensors):
         raise ValueError("Factory camera intrinsics are supplied by the Vcamera/Orbbec SDK; sensor_intrinsics is only for non-factory cameras")
     output_dir.mkdir(parents=True, exist_ok=True)
     result = {"schema_version": 1, "created_at_utc": utc_now_iso(),
               "session": str(session), "manifest": str(manifest), "mode": mode,
               "intrinsics_mode": intrinsics_mode,
+              "validation_split": split_method,
               "opencv_version": cv2.__version__, "options": opts,
               "board": {"pattern_cols": pattern[0], "pattern_rows": pattern[1], "square_size_mm": square},
               "metric_definitions": {
@@ -400,13 +438,6 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                                 "reason": "Requires independent repeated acquisitions and calibrations; rerunning identical images is not such a measurement."},
               "sensors": {}, "pairs": [], "output_files": [], "passed": True}
     outputs = []
-    heldout, paired_paths = set(), set()
-    for index, capture in enumerate(captures):
-        for label, relative in capture["images"].items():
-            key = (label, _image_path(session, relative)[1])
-            paired_paths.add(key)
-            if index % opts["validation_stride"] == 0:
-                heldout.add(key)
     observations, all_observations, cameras = {}, {}, {}
     for sensor in sensors:
         label = sensor["label"]
@@ -415,7 +446,7 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
         if isinstance(expected, dict):
             expected = [expected["width"], expected["height"]]
         expected = tuple(expected) if expected else None
-        for index, relative in enumerate(images[label]):
+        for relative in images[label]:
             path, relative = _image_path(session, relative)
             key = (label, relative)
             if key in seen:
@@ -423,8 +454,6 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                 print(f"{label}: {relative}: duplicate_manifest_image")
                 continue
             seen.add(key)
-            if key not in paired_paths and index % opts["validation_stride"] == 0:
-                heldout.add(key)
             observation, audit = _detect_image(path, pattern, opts["detect_max_dim"])
             if observation is not None:
                 expected = expected or observation.image_size
@@ -447,7 +476,8 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
         observations[label] = accepted
         all_observations[label] = dict(accepted)
         if len(training) < opts["min_views"] or not validation:
-            reason = f"Need >= {opts['min_views']} training images plus held-out images; got {len(training)} + {len(validation)}"
+            reason = (f"Need >= {opts['min_views']} valid calibration images and an independent validation image; "
+                      f"found {len(training)} calibration and {len(validation)} validation images")
             sensor_result["reason"] = reason
             print(f"{label}: FAIL: {reason}")
             result["passed"] = False
@@ -570,7 +600,8 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                            "rejected_pairs": group["rejected_pairs"], "image_warnings": [], "warnings": []}
             result["pairs"].append(pair_result)
             if len(training) < opts["min_views"] or not validation:
-                reason = f"Need >= {opts['min_views']} training pairs plus held-out pairs; got {len(training)} + {len(validation)}"
+                reason = (f"Need >= {opts['min_views']} valid calibration pairs and an independent validation pair; "
+                          f"found {len(training)} calibration and {len(validation)} validation pairs")
                 pair_result["reason"] = reason
                 print(f"{left} -> {right}: FAIL: {reason}")
                 result["passed"] = False
