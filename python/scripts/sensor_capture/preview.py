@@ -50,6 +50,7 @@ class CaptureView:
         self.video_frames = 0
         self.finish = Event()
         self.pause = Event()
+        self.pausable = False
         self.previous_group = Event()
         self.next_group = Event()
         self.group_status = None
@@ -125,6 +126,7 @@ class CaptureView:
                             imu_alignment=view.imu_alignment,
                             tip_roi_enabled=view.tip_roi_enabled,
                             group=view.group_status,
+                            can_pause=view.pausable or view.group_status is not None,
                             marker_distances=view.marker_distances,
                             marker_save_feedback=view.marker_save_feedback,
                             title=view.title,
@@ -220,8 +222,8 @@ class CaptureView:
                     self.end_headers()
                     event.set()
                     return
-                if self.path == "/pause" and view.group_status is None:
-                    self.send_error(409, "Pause requires grouped capture")
+                if self.path == "/pause" and not (view.pausable or view.group_status is not None):
+                    self.send_error(409, "Pause requires a resumable capture")
                     return
                 if self.path == "/finish" and view.group_status is not None and not view.group_status["complete"]:
                     self.send_error(409, "Marker capture coverage is incomplete")
@@ -497,11 +499,19 @@ class CaptureView:
     def key(self):
         if not self.web:
             key = cv2.waitKey(1) & 0xFF
-            if any(
-                cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1
-                for title in self.images
-            ):
-                return 27
+            titles = self.image_scales if self.pausable else self.images
+            for title in titles:
+                try:
+                    visible = cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE)
+                except cv2.error:
+                    if not self.pausable:
+                        raise
+                    visible = 0
+                if visible < 1:
+                    if self.pausable:
+                        self.pause.set()
+                        return -1
+                    return 27
             return key
 
         if self.finish.is_set():

@@ -1,7 +1,9 @@
 """Estimate a fixed ruby sphere center from multi-view marker poses."""
 
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
 
 import cv2
@@ -9,6 +11,7 @@ import numpy as np
 import yaml
 from scipy.optimize import least_squares
 
+from .geometry import MARKER_OBSERVATION_LIMIT_PX, filter_view_markers, marker_pose_consensus
 from .marker_io import create_detector, detect, load_camera
 
 
@@ -38,35 +41,35 @@ def solve_pivot(rotations, translations, robust_mm):
     return fit.x[:3], fit.x[3:], singular
 
 
-def marker_holdout(ids, geometry, observed, k, d, threshold):
+def marker_holdout(observed, geometry, camera, threshold):
     """Check one marker against a pose supported by other marker faces."""
-    for held in ids:
-        support = [mid for mid in ids if mid != held]
-        obj = np.concatenate([geometry[mid] for mid in support])
-        if np.linalg.svd(obj - obj.mean(axis=0), compute_uv=False)[-1] < 1:
+    for held in sorted(observed):
+        support = {mid: corners for mid, corners in observed.items() if mid != held}
+        solution = marker_pose_consensus(support, geometry, camera)
+        if solution is None:
             continue
-        pix = np.concatenate([observed[mid] for mid in support]).astype(np.float64)
-        ok, rvec, tvec = cv2.solvePnP(obj, pix, k, d, flags=cv2.SOLVEPNP_SQPNP)
-        if not ok:
+        pose, support_rms = solution
+        points = geometry[held]
+        if (any(rms >= threshold for rms in support_rms.values())
+                or np.any((points @ pose[:3, :3].T + pose[:3, 3])[:, 2] <= 0)):
             continue
-        rotation = cv2.Rodrigues(rvec)[0]
-        if np.any((np.vstack((obj, geometry[held])) @ rotation.T + tvec.ravel())[:, 2] <= 0):
-            continue
-        delta = cv2.projectPoints(obj, rvec, tvec, k, d)[0].reshape(-1, 2) - pix
-        support_rms = np.sqrt(np.mean(np.sum(delta.reshape(-1, 4, 2)**2, axis=2), axis=1))
-        if not np.all(support_rms <= threshold):
-            continue
-        predicted = cv2.projectPoints(geometry[held], rvec, tvec, k, d)[0].reshape(-1, 2)
+        rvec = cv2.Rodrigues(pose[:3, :3])[0]
+        predicted = cv2.projectPoints(
+            points, rvec, pose[:3, 3], camera["matrix"], camera["distortion"],
+        )[0].reshape(-1, 2)
         error = predicted - observed[held]
         rms = float(np.sqrt(np.mean(np.sum(error**2, axis=1))))
         if np.isfinite(rms):
-            yield {"id": held, "support_ids": support, "support_marker_rms_px": support_rms.tolist(),
+            yield {"id": held, "support_ids": list(support_rms),
+                   "support_marker_rms_px": list(support_rms.values()),
                    "held_rms_px": rms, "corner_residuals_px": error.tolist()}
 
 
-def capture_poses(paths, geometry, camera, detector, threshold, diagnostics=None, measurements=None):
+def capture_poses(paths, geometry, camera, detector, threshold=MARKER_OBSERVATION_LIMIT_PX,
+                  diagnostics=None, measurements=None):
     accepted, rejected = [], []
-    k, d = camera["matrix"], camera["distortion"]
+    # The support threshold is only for the independent leave-one-marker check.
+    # Frame selection always uses the same strict per-ID rule as geometry BA.
     for path in paths:
         if path.suffix.lower() not in (
             ".png",
@@ -81,58 +84,55 @@ def capture_poses(paths, geometry, camera, detector, threshold, diagnostics=None
             rejected.append({"image": path.name, "reason": "missing capture file"})
             continue
         image = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_UNCHANGED)
-        if image is None or list(image.shape[:2][::-1]) != camera["image_size"]:
-            raise ValueError(
-                f"Image unreadable or size differs from intrinsics: {path}"
-            )
-        observed, _ = detect(image, detector)
-        ids = sorted(geometry.keys() & observed.keys())
-        if diagnostics is not None and len(ids) >= 3:
-            diagnostics.extend(dict(record, image=path.name) for record in
-                               marker_holdout(ids, geometry, observed, k, d, threshold))
-        if len(ids) < 2:
-            rejected.append({"image": path.name, "reason": "fewer than two markers"})
+        if image is None:
+            rejected.append({"image": path.name, "reason": "unreadable capture file"})
             continue
-        obj = np.concatenate([geometry[i] for i in ids])
-        pix = np.concatenate([observed[i] for i in ids]).astype(np.float64)
-        # A planar subset can produce two nearly equivalent PnP orientations.
-        if np.linalg.svd(obj - obj.mean(axis=0), compute_uv=False)[-1] < 1:
-            rejected.append(
-                {"image": path.name, "reason": "nearly planar corner set", "ids": ids}
-            )
+        if list(image.shape[:2][::-1]) != camera["image_size"]:
+            raise ValueError(f"Image size differs from intrinsics: {path}")
+        corners, duplicates = detect(image, detector)
+        print(f"{path.name}: IDs={sorted(corners)}", flush=True)
+        observed = {mid: corners[mid] for mid in sorted(geometry.keys() & corners.keys())}
+        record = {"image": path.name, "detected_ids": sorted(corners),
+                  "observed_ids": list(observed), "duplicate_ids_rejected": duplicates}
+        if len(observed) < 2:
+            rejected.append(dict(record, ids=list(observed), reason="fewer than two markers"))
+            print("  PnP: fewer than two target markers; rejected.", flush=True)
             continue
-        ok, rvec, tvec = cv2.solvePnP(obj, pix, k, d, flags=cv2.SOLVEPNP_SQPNP)
-        if not ok:
-            rejected.append({"image": path.name, "reason": "PnP failed", "ids": ids})
+        if diagnostics is not None and len(observed) >= 3:
+            diagnostics.extend(dict(item, image=path.name) for item in
+                               marker_holdout(observed, geometry, camera, threshold))
+        retained, solution, exclusions = filter_view_markers(observed, geometry, camera)
+        record.update(ids=sorted(retained), rejected_markers=exclusions)
+        if solution is None:
+            rejected.append(dict(record, reason="no PnP consensus with two IDs"))
+            print(f"  PnP: rejected IDs={sorted(observed.keys() - retained.keys())}; "
+                  "fewer than two consistent markers.", flush=True)
             continue
-        rotation = cv2.Rodrigues(rvec)[0]
-        error = cv2.projectPoints(obj, rvec, tvec, k, d)[0].reshape(-1, 2) - pix
-        rms = float(np.sqrt(np.mean(np.sum(error**2, axis=1))))
-        if (
-            not np.isfinite(rms)
-            or rms > threshold
-            or (obj @ rotation.T + tvec.ravel())[:, 2].min() <= 0
-        ):
-            rejected.append(
-                {"image": path.name, "reason": "PnP quality", "ids": ids, "rms_px": rms}
-            )
-            continue
-        accepted.append(
-            (rotation, tvec.ravel(), {"image": path.name, "ids": ids, "rms_px": rms})
-        )
+        pose, marker_rms = solution
+        rms = float(np.sqrt(np.mean(np.square(list(marker_rms.values())))))
+        record.update(rms_px=rms, marker_rms_px=marker_rms)
+        accepted.append((pose[:3, :3], pose[:3, 3], record))
+        print(f"  PnP: kept IDs={record['ids']}; rejected IDs={sorted(observed.keys() - retained.keys())}; "
+              f"RMS={rms:.3f} px", flush=True)
         if measurements is not None:
+            obj = np.concatenate([geometry[mid] for mid in record["ids"]])
+            pix = np.concatenate([retained[mid] for mid in record["ids"]]).astype(np.float64)
             measurements[path.name] = (obj, pix)
     return accepted, rejected
 
 
 def run_configured(command, config_path, session=None, *, geometry=None, camera_vendor=None, camera_intrinsics=None,
                    imu_mount=None, imu_port="auto"):
-    from ..session_storage import timestamp_directory
+    from ..session_storage import timestamp_directory, write_json
     from ..workflow.config import PROJECT_ROOT
     from .marker_session import capture_session
     from .marker_io import load_config, select_capture_camera
 
     config = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    resume = session is not None and command in ("run", "capture")
+    saved = json.loads((session / "capture_metadata.json").read_text(encoding="utf-8-sig")) if resume else {}
+    if geometry is None and saved.get("pivot_geometry"):
+        geometry = Path(saved["pivot_geometry"])
     if geometry is None:
         if not config.get("geometry"):
             raise ValueError("Specify the calibrated marker geometry YAML with --pivot-geometry.")
@@ -140,10 +140,9 @@ def run_configured(command, config_path, session=None, *, geometry=None, camera_
     if not geometry.is_file():
         raise ValueError(f"Marker geometry is missing: {geometry}")
     if command in ("run", "capture"):
-        if session is not None:
-            raise ValueError("Pivot capture starts a new session")
         capture_config = load_config(config_path.parent / config["capture_config"])
         capture_config["capture_title"] = "竖轴定位 · 相机采集"
+        capture_config["_config_path"] = config_path
         document = yaml.safe_load(geometry.read_text(encoding="utf-8-sig"))
         ids = sorted(int(mid) for mid in document["marker_positions"])
         capture_config["marker"] = {
@@ -151,14 +150,55 @@ def run_configured(command, config_path, session=None, *, geometry=None, camera_
             "expected_count": len(ids),
             "ids": ids,
         }
+        geometry_hash = hashlib.sha256(json.dumps({
+            "marker": capture_config["marker"],
+            "reference_marker_id": document.get("reference_marker_id"),
+            "marker_positions": document["marker_positions"],
+        }, sort_keys=True).encode("utf-8")).hexdigest()
+        capture_config.update(
+            capture_type="marker_pivot",
+            pivot_geometry=str(geometry),
+            pivot_geometry_sha256=geometry_hash,
+        )
         if "intrinsics" in config:
             capture_config["camera_parameters"] = (
                 config_path.parent / config["intrinsics"]
             ).resolve()
+        if resume:
+            legacy = (saved.get("calibration_type") == "marker_geometry"
+                      and "capture_group" not in saved and saved.get("marker") == capture_config["marker"])
+            if not legacy and saved.get("calibration_type") != "marker_pivot":
+                raise ValueError("请选择竖轴定位的采集会话。")
+            if saved.get("calibration_complete"):
+                raise ValueError("该竖轴定位会话已完成。继续求解请选择已有会话标定，重新采集请新建会话。")
+            if saved.get("pivot_geometry_sha256", geometry_hash) != geometry_hash:
+                raise ValueError("所选几何与暂停前的靶标角点不同，请选择原几何文件。")
+            if bool(saved.get("pivot_imu_setup")) != bool(imu_mount):
+                raise ValueError("请沿用暂停前的纯视觉或 IMU 辅助模式。")
+            camera_vendor = camera_vendor or saved["sensors"][0]["sensor_type"]
         select_capture_camera(capture_config, camera_vendor, camera_intrinsics)
         camera_path = capture_config["camera_parameters"]
-        camera = load_camera(camera_path) if camera_path else None
-        session = timestamp_directory(PROJECT_ROOT / "data", create=False)
+        capture_config["pivot_capture_options"] = {
+            "geometry": str(geometry),
+            "camera": capture_config["sensor"]["sensor_type"],
+            "camera_intrinsics": str(camera_path) if camera_path else "",
+            "pivot_imu_mount": str(imu_mount) if imu_mount else "",
+            "imu_port": imu_port,
+        }
+        if resume:
+            camera = load_camera(session / "camera_params.yml")
+            if camera_intrinsics is not None:
+                requested = load_camera(camera_intrinsics)
+                if camera["image_size"] != requested["image_size"] or any(
+                    not np.array_equal(camera[key], requested[key]) for key in ("matrix", "distortion")
+                ):
+                    raise ValueError("所选相机内参与会话内参不同。续拍使用采集时的相机内参。")
+            if camera_path is not None:
+                capture_config["pivot_capture_options"]["camera_intrinsics"] = str(session / "camera_params.yml")
+        else:
+            camera = load_camera(camera_path) if camera_path else None
+            session = timestamp_directory(PROJECT_ROOT / "data", create=False)
+        print("竖轴采集要求相机和固定支点保持原位。空格保存，S 暂停，Q 结束采集。", flush=True)
         if imu_mount is not None:
             from ..imu_calibration.alignment import load_mount
             from .pivot_imu import sample_imu
@@ -166,25 +206,37 @@ def run_configured(command, config_path, session=None, *, geometry=None, camera_
             mount = load_mount(imu_mount, geometry)
             capture_config["pivot_imu_setup"] = {
                 "report": str(imu_mount),
+                "port": imu_port,
                 "marker_from_imu": mount.tolist(),
             }
+            if resume and not np.allclose(saved["pivot_imu_setup"]["marker_from_imu"], mount, atol=1e-6, rtol=0):
+                raise ValueError("续拍需要使用同一个 IMU 安装旋转矩阵。")
             with sample_imu(imu_port, config.get("imu_baud", 115200), config.get("imu_address", 0)) as capture:
                 capture_config["pivot_imu_capture"] = capture
-                count = capture_session(capture_config, session, camera)
+                count = capture_session(capture_config, session, camera, resume=resume)
         else:
-            count = capture_session(capture_config, session, camera)
+            count = capture_session(capture_config, session, camera, resume=resume)
         if not count:
             print("No pivot images saved.", flush=True)
             return 1
+        metadata = json.loads((session / "capture_metadata.json").read_text(encoding="utf-8-sig"))
+        print(f"Saved {count} images: {session}", flush=True)
+        if metadata.get("capture_paused"):
+            if os.environ.get("CALIBRATION_EMBEDDED") == "1":
+                print("CALIBRATION_PIVOT_PHASE=paused", flush=True)
+            print(f"已保存采集进度。续拍会话：{session}", flush=True)
+            return 0
         if command == "capture":
             return 0
     elif command != "calibrate" or session is None:
         raise ValueError("Pivot supports run, capture, or calibrate --session")
+    if os.environ.get("CALIBRATION_EMBEDDED") == "1":
+        print("CALIBRATION_PIVOT_PHASE=solve", flush=True)
     # main requires a new directory so a prior result cannot be overwritten.
     output = timestamp_directory(PROJECT_ROOT / "output")
     output.rmdir()
     print(f"Results: {output}", flush=True)
-    return main(
+    result = main(
         [
             "--geometry",
             str(geometry),
@@ -197,6 +249,14 @@ def run_configured(command, config_path, session=None, *, geometry=None, camera_
             *(["--imu-mount", str(imu_mount)] if imu_mount else []),
         ]
     )
+    metadata_path = session / "capture_metadata.json"
+    if result == 0 and metadata_path.is_file():
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8-sig"))
+        if metadata.get("calibration_type") == "marker_pivot":
+            metadata["calibration_complete"] = True
+            metadata["pivot_result"] = str(output / "double_cube_geometry.yaml")
+            write_json(metadata_path, metadata)
+    return result
 
 
 def main(argv=None):
@@ -206,7 +266,8 @@ def main(argv=None):
     for name in ("session", "intrinsics", "train", "validate"):
         parser.add_argument(f"--{name}", type=Path)
     parser.add_argument("--max-validation-rms-mm", type=float, required=True)
-    parser.add_argument("--max-reprojection-px", type=float, default=1.0)
+    parser.add_argument("--max-reprojection-px", type=float, default=1.0,
+                        help="maximum reprojection RMS after IMU-assisted translation refit")
     parser.add_argument("--imu-mount", type=Path)
     args = parser.parse_args(argv)
     for value in (args.max_validation_rms_mm, args.max_reprojection_px):
@@ -268,26 +329,33 @@ def main(argv=None):
     holdout = []
     measurements = {} if args.imu_mount else None
     train, train_rejected = capture_poses(
-        paths_train, geometry, camera, detector, args.max_reprojection_px, holdout, measurements
+        paths_train, geometry, camera, detector, diagnostics=holdout, measurements=measurements,
     )
     test, test_rejected = capture_poses(
-        paths_test, geometry, camera, detector, args.max_reprojection_px, holdout, measurements
+        paths_test, geometry, camera, detector, diagnostics=holdout, measurements=measurements,
     )
+    detected_ids = sorted({mid for _, _, row in train + test for mid in row["observed_ids"]}
+                          | {mid for row in train_rejected + test_rejected for mid in row.get("observed_ids", [])})
+    print(f"Detected target IDs: {detected_ids}", flush=True)
+    print(f"Marker PnP (per-ID RMS < {MARKER_OBSERVATION_LIMIT_PX:g} px): "
+          f"train {len(train)}/{len(train) + len(train_rejected)}, "
+          f"validation {len(test)}/{len(test) + len(test_rejected)} frames retained.", flush=True)
     by_marker = {}
     for mid in geometry:
         values = [row["held_rms_px"] for row in holdout if row["id"] == mid]
         by_marker[mid] = {
             "tested_frames": len(values),
-            "over_limit_frames": sum(value > args.max_reprojection_px for value in values),
+            "over_limit_frames": sum(value >= MARKER_OBSERVATION_LIMIT_PX for value in values),
             "median_rms_px": float(np.median(values)) if values else None,
         }
     args.output.mkdir(parents=True, exist_ok=False)
     diagnostic_path = args.output / "pivot_geometry_diagnostics.json"
     diagnostic_path.write_text(json.dumps({
         "geometry": str(args.geometry), "session": str(args.session) if args.session else None,
-        "threshold_px": args.max_reprojection_px, "markers": by_marker, "observations": holdout,
+        "threshold_px": MARKER_OBSERVATION_LIMIT_PX, "markers": by_marker, "observations": holdout,
         "train_rejected": train_rejected, "validation_rejected": test_rejected,
         "train_accepted": len(train), "validation_accepted": len(test),
+        "train_frames": [row for _, _, row in train], "validation_frames": [row for _, _, row in test],
     }, indent=2), encoding="utf-8")
     print(f"Geometry diagnostics: {diagnostic_path}", flush=True)
     imu_comparison = None
@@ -333,9 +401,20 @@ def main(argv=None):
             "train_rejected": train_rejected, "validation_rejected": test_rejected,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
     if len(train) < 12 or len(test) < 6:
-        parser.error(
-            f"Need at least 12 training and 6 validation poses after filtering; got {len(train)} and {len(test)}"
-        )
+        reason = (f"有效帧不足。训练 {len(train)}/12 张，验证 {len(test)}/6 张。"
+                  "请继续采集清晰、停稳且能同时看见至少两个码的图片。")
+        from ..session_storage import write_json
+
+        write_json(args.output / "pivot_calibration_quality.json", {
+            "passed": False, "failure_reason": "insufficient_valid_poses", "message": reason,
+            "session": str(args.session) if args.session else None, "geometry": str(args.geometry),
+            "intrinsics": str(args.intrinsics), "validation_split": split_method,
+            "marker_pnp_rms_limit_px": MARKER_OBSERVATION_LIMIT_PX,
+            "max_validation_rms_mm": args.max_validation_rms_mm,
+            "train_accepted": len(train), "validation_accepted": len(test),
+        })
+        print(f"Error: {reason}", flush=True)
+        return 1
     rotations, translations, _ = zip(*train)
     try:
         offset, center, singular = solve_pivot(
@@ -355,6 +434,7 @@ def main(argv=None):
         "rotation_singular_values": singular.tolist(),
         "train_rejected": train_rejected,
         "validation_rejected": test_rejected,
+        "marker_pnp_rms_limit_px": MARKER_OBSERVATION_LIMIT_PX,
         "max_validation_rms_mm": args.max_validation_rms_mm,
     }
     for label, rows in (("train", train), ("validation", test)):
@@ -382,8 +462,11 @@ def main(argv=None):
     (args.output / "pivot_calibration_quality.json").write_text(
         json.dumps(report, indent=2), encoding="utf-8"
     )
+    print(f"Pivot RMS: train {report['train']['rms_mm']:.3f} mm ({len(train)} frames), "
+          f"validation {report['validation']['rms_mm']:.3f} mm ({len(test)} frames), "
+          f"limit {args.max_validation_rms_mm:g} mm.", flush=True)
     if not report["passed"]:
-        print(f"Validation failed: {report['validation']['rms_mm']:.3f} mm RMS")
+        print("Validation failed. See pivot_calibration_quality.json.", flush=True)
         if imu_comparison is not None:
             print(f"Same-frame visual baseline: {imu_comparison['visual_validation_rms_mm']:.3f} mm RMS")
         return 1

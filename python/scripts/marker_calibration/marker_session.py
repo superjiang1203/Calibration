@@ -419,6 +419,9 @@ def capture_session(config, session, camera, resume=False):
 
 def _capture_session(config, session, camera, resume, view):
     view.title = config.get('capture_title', 'Marker 几何标定 · 相机采集')
+    capture_type = config.get('capture_type', 'marker_geometry')
+    pivot = capture_type == 'marker_pivot'
+    view.pausable = pivot or bool(config['marker'].get('checkerboard'))
     sensor = dict(config['sensor'], label='marker_camera')
     directories = sensor_image_directories([sensor])
     directory = directories['marker_camera']
@@ -429,7 +432,7 @@ def _capture_session(config, session, camera, resume, view):
     factory = None
     session_camera_path = session / 'camera_params.yml'
     sensor_record = {key: str(value) if hasattr(value, '__fspath__') else value for key, value in sensor.items()}
-    metadata = {'schema_version': 2, 'calibration_type': 'marker_geometry',
+    metadata = {'schema_version': 2, 'calibration_type': capture_type,
                 'created_at_utc': utc_now_iso(),
                 'sensors': [dict(sensor_record, image_directory=directory)],
                 'images': {'marker_camera': paths}, 'marker': config['marker'],
@@ -441,8 +444,11 @@ def _capture_session(config, session, camera, resume, view):
         metadata['pivot_imu_setup'] = config['pivot_imu_setup']
     if resume:
         metadata = json.loads((session / 'capture_metadata.json').read_text(encoding='utf-8-sig'))
-        if (metadata.get('calibration_type') != 'marker_geometry' or
+        legacy_pivot = (pivot and metadata.get('calibration_type') == 'marker_geometry'
+                        and 'capture_group' not in metadata and metadata.get('marker') == config['marker'])
+        if ((metadata.get('calibration_type') != capture_type and not legacy_pivot) or
                 metadata.get('marker', {}).get('dictionary') != config['marker']['dictionary'] or
+                (pivot and metadata.get('marker') != config['marker']) or
                 metadata['sensors'][0].get('image_directory') != directory):
             raise ValueError('Resume session must match the camera image directory and marker dictionary')
         paths = metadata['images']['marker_camera']
@@ -453,6 +459,17 @@ def _capture_session(config, session, camera, resume, view):
     else:
         if session.exists() and any(session.iterdir()):
             raise ValueError(f'Capture directory is not empty: {session}; use resume explicitly')
+    if pivot:
+        metadata['calibration_type'] = capture_type
+        for key in ('pivot_geometry', 'pivot_geometry_sha256', 'pivot_capture_options', 'pivot_imu_setup'):
+            if key in config:
+                metadata[key] = config[key]
+        metadata['capture_config'] = str(config['_config_path'])
+        metadata['capture_paused'] = False
+        metadata['capture_complete'] = False
+        if paths:
+            write_json(session / 'capture_metadata.json', metadata)
+            view.log(f'已恢复 {len(paths)} 张竖轴定位图片。请保持相机和固定支点的位置。')
     groups = None
     if config['marker'].get('checkerboard'):
         saved_marker = metadata['marker']
@@ -580,7 +597,7 @@ def _capture_session(config, session, camera, resume, view):
         last_frame = started
         next_distance_update = started
         while True:
-            if groups and view.pause.is_set():
+            if view.pausable and view.pause.is_set():
                 metadata['capture_paused'] = True
                 if paths:
                     write_json(session / 'capture_metadata.json', metadata)
@@ -649,7 +666,7 @@ def _capture_session(config, session, camera, resume, view):
             key = view.key()
             if key in (27, ord('q'), ord('Q')):
                 break
-            if groups and key in (ord('s'), ord('S')):
+            if view.pausable and key in (ord('s'), ord('S')):
                 view.pause.set()
                 continue
             if groups and key in (ord('n'), ord('N'), ord('p'), ord('P')):
@@ -667,6 +684,15 @@ def _capture_session(config, session, camera, resume, view):
                         view.marker_save_feedback = {'saved': False, 'message': message}
                         view.log(message)
                         continue
+                elif pivot:
+                    full_corners, _ = detect(image, detector)
+                    visible = {mid: full_corners[mid] for mid in sorted(set(allowed) & full_corners.keys())}
+                    if len(visible) < 2 and 'pivot_imu_capture' not in config:
+                        message = '未保存当前帧。原图中至少需要两个靶标码。'
+                        view.marker_save_feedback = {'saved': False, 'message': message}
+                        view.log(message)
+                        continue
+                    record = {'ids': list(visible), 'ids_source': 'full_resolution'}
                 else:
                     record = {'ids': sorted(visible), 'ids_source': 'preview'}
                 imu_capture = config.get('pivot_imu_capture')
@@ -694,7 +720,8 @@ def _capture_session(config, session, camera, resume, view):
                 seen.update(record['ids'])
                 current = adapters[0][0].metadata()
                 metadata['sensors'][0]['capture_metadata'] = current
-                metadata['saved_views'].append(dict(record, image=relative, elapsed_s=time.monotonic() - started))
+                metadata['saved_views'].append(dict(record, image=relative, elapsed_s=time.monotonic() - started,
+                                                    frame_host_timestamp_us=timestamps['marker_camera']))
                 metadata['calibration_complete'] = False
                 metadata.pop('geometry_result', None)
                 if groups:
@@ -703,7 +730,7 @@ def _capture_session(config, session, camera, resume, view):
                 write_json(session / 'capture_metadata.json', metadata)
                 if len(paths) == 1:
                     print(f'Capture session: {session}', flush=True)
-                if groups:
+                if groups or pivot:
                     view.marker_save_feedback = {'saved': True, 'message': f'已保存 {relative}'}
                 view.log(f'Saved {relative}: IDs={record["ids"]}; counts={dict(sorted(seen.items()))}')
                 if groups:
@@ -715,6 +742,9 @@ def _capture_session(config, session, camera, resume, view):
     finally:
         for adapter, _ in reversed(adapters):
             adapter.close()
+    if paths and pivot and not metadata.get('capture_paused'):
+        metadata['capture_complete'] = True
+        write_json(session / 'capture_metadata.json', metadata)
     if paths and groups and not groups.status()['complete']:
         view.log(f'Partial session saved. Missing qualified IDs: {groups.status()["missing"]}.')
     return len(paths)

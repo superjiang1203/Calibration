@@ -136,9 +136,10 @@ const modes = {
         ]
     },
     pivot: {
-        help: '固定相机和红宝石球心，从不同方向倾斜并滚转导航棒。使用 IMU 辅助时，每次停稳后再采集。',
+        help: '固定相机和红宝石球心，从不同方向倾斜并滚转导航棒。可保存进度并暂停。使用 IMU 辅助时，每次停稳后再采集。',
         fields: ['camera', 'preset', 'geometry', 'pivot_imu_mount', 'imu_port', 'session'], actions: [
-            ['run', '采集并求解', 'geometry'], ['capture', '只采集数据', 'geometry'],
+            ['run', '新建采集并求解', 'geometry'], ['run', '继续采集', 'geometry', 'session'],
+            ['capture', '只采集数据', 'geometry'],
             ['calibrate', '求解已有会话', 'geometry', 'session']
         ]
     },
@@ -158,12 +159,15 @@ let state = {};
 let busy = false;
 let actionError = '';
 let exiting = false;
-let markerSessionEdited = false;
+const captureModes = ['marker', 'pivot'];
+const captureSessionEdited = {};
 const values = Object.fromEntries(Object.keys(modes).map(mode => [mode, {}]));
-function restoreMarkerSession(next, previous) {
-    if (!next || (markerSessionEdited && values.marker.session !== previous?.session)) return;
-    for (const key of ['session', 'preset', 'camera', 'camera_intrinsics']) {
-        if (typeof next[key] === 'string') values.marker[key] = next[key];
+function restoreCaptureSession(mode, next, previous) {
+    if (!next || (captureSessionEdited[mode] && values[mode].session !== previous?.session)) return;
+    const fields = ['session', 'preset', 'camera', 'camera_intrinsics'];
+    if (mode === 'pivot') fields.push('geometry', 'pivot_imu_mount', 'imu_port');
+    for (const key of fields) {
+        if (typeof next[key] === 'string') values[mode][key] = next[key];
     }
 }
 function saveRecentPath(mode, key, value) {
@@ -192,15 +196,15 @@ function renderPanel() {
         ? [['capture', '打开 RGB 预览'], ['factory', '读取出厂内参', 'factory_output']]
         : useFactoryImu ? [['preview', '打开 IMU 预览', 'geometry']] : mode.actions;
     byId('modeTitle').textContent = nav.find(button => button.dataset.mode === selected).textContent;
-    const resume = state.marker_resume;
+    const resume = state[selected + '_resume'];
     const needsSupplement = markerSupplementText(resume);
-    const markerHint = selected === 'marker' && resume && resume.session === values.marker.session
+    const resumeHint = resume && resume.session === values[selected].session
         ? (needsSupplement ? ' ' + needsSupplement + ' 点击「继续采集」补拍。'
-            : resume.capture_complete ? ' 已恢复待求解会话，可继续采集或点击「标定已有会话」。'
-            : ' 已恢复上次会话，点击「继续采集」从中断的组继续。') : '';
+            : resume.capture_complete ? ' 已恢复待求解会话，可继续采集或求解已有会话。'
+            : ' 已恢复上次会话，点击「继续采集」从中断处继续。') : '';
     byId('modeHelp').textContent = factoryMode ? 'Vcamera 使用 SDK 出厂内参。可打开 RGB 预览，或导出当前采集模式的内参 YAML。'
         : selectedCamera === 'vcamera' && (cameraOverride || useFactoryImu) ? mode.help + ' Vcamera 内参由 SDK 自动读取。' : mode.help;
-    byId('modeHelp').textContent += markerHint;
+    byId('modeHelp').textContent += resumeHint;
     byId('fields').replaceChildren(...visibleFields.map(key => {
         const [title, hint] = inputs[key];
         const label = document.createElement('label');
@@ -246,7 +250,7 @@ function renderPanel() {
         field.addEventListener('input', () => {
             values[selected][key] = field.value;
             if (isSelect) saveRecentPath(selected, key, field.value);
-            if (selected === 'marker' && key === 'session') markerSessionEdited = true;
+            if (captureModes.includes(selected) && key === 'session') captureSessionEdited[selected] = true;
             if (key === 'imu_source' || key === 'marker_dictionary') {
                 renderPanel();
                 return;
@@ -311,7 +315,7 @@ function updateControls() {
         button.disabled = Boolean(busy || exiting || state.camera_locked);
     });
     byId('stop').disabled = Boolean(state.settings_pending);
-    byId('exitStudio').disabled = Boolean(exiting || (state.settings_pending && state.mode !== 'marker'));
+    byId('exitStudio').disabled = Boolean(exiting || (state.settings_pending && !captureModes.includes(state.mode)));
     byId('fields').querySelectorAll('input, select').forEach(input => input.disabled = locked);
     byId('actions').querySelectorAll('button').forEach(button => {
         const required = button.dataset.required.split(',').filter(Boolean);
@@ -361,7 +365,7 @@ nav.forEach(button => button.onclick = async () => {
 });
 byId('stop').onclick = () => action('/stop');
 byId('exitStudio').onclick = async () => {
-    if (exiting || (state.settings_pending && state.mode !== 'marker')) return;
+    if (exiting || (state.settings_pending && !captureModes.includes(state.mode))) return;
     if (state.running && !window.confirm('当前任务仍在运行。退出将中止任务，已保存的原图会保留。确定退出？')) return;
     exiting = true;
     byId('exitStudio').disabled = true;
@@ -397,24 +401,27 @@ async function refresh() {
         const previous = state;
         state = await response.json();
         if (exiting) return;
-        if (state.session && state.mode && state.mode !== 'marker' && state.session !== previous.session) {
+        if (state.session && state.mode && !captureModes.includes(state.mode) && state.session !== previous.session) {
             values[state.mode].session = state.session;
             if (selected === state.mode) renderPanel();
         }
-        const oldResume = previous.marker_resume;
-        const newResume = state.marker_resume;
-        let markerChanged = JSON.stringify(oldResume) !== JSON.stringify(newResume);
-        if (markerChanged) {
-            if (state.running && state.mode === 'marker') markerSessionEdited = false;
-            restoreMarkerSession(newResume, oldResume);
-            if (!newResume && oldResume && values.marker.session === oldResume.session) values.marker.session = '';
+        for (const mode of captureModes) {
+            const oldResume = previous[mode + '_resume'];
+            const newResume = state[mode + '_resume'];
+            let changed = JSON.stringify(oldResume) !== JSON.stringify(newResume);
+            if (changed) {
+                if (state.running && state.mode === mode) captureSessionEdited[mode] = false;
+                restoreCaptureSession(mode, newResume, oldResume);
+                if (!newResume && oldResume && values[mode].session === oldResume.session) values[mode].session = '';
+            }
+            const completed = state['completed_' + mode + '_session'];
+            if (completed && completed !== previous['completed_' + mode + '_session']
+                    && values[mode].session === completed) {
+                values[mode].session = '';
+                changed = true;
+            }
+            if (selected === mode && changed) renderPanel();
         }
-        if (state.completed_marker_session && state.completed_marker_session !== previous.completed_marker_session
-                && values.marker.session === state.completed_marker_session) {
-            values.marker.session = '';
-            markerChanged = true;
-        }
-        if (selected === 'marker' && markerChanged) renderPanel();
         updateControls();
         const name = nav.find(button => button.dataset.mode === state.mode)?.textContent || '';
         byId('stop').hidden = !(state.running && state.mode === 'imu');
@@ -422,15 +429,15 @@ async function refresh() {
         if (state.url && workspace.getAttribute('src') !== state.url) workspace.src = state.url;
         if (!state.url && workspace.hasAttribute('src')) workspace.removeAttribute('src');
         workspace.hidden = !state.url;
-        const markerError = state.mode === 'marker' && state.exit_code
+        const captureError = captureModes.includes(state.mode) && state.exit_code
             ? state.logs.slice().reverse().find(line => line.startsWith('Error: '))?.slice(7) : '';
         byId('status').textContent = actionError || (state.running
             ? name + (state.phase === 'solve' ? '正在处理已有数据…' : state.url ? '运行中。' : '正在启动…')
-            : state.phase === 'needs_supplement' ? markerSupplementText(newResume) + ' 点击「继续采集」。'
+            : state.phase === 'needs_supplement' ? markerSupplementText(state.marker_resume) + ' 点击「继续采集」。'
             : state.phase === 'paused' ? '已保存采集进度，可继续采集。'
             : state.phase === 'switched' ? '已结束上一项任务，可启动所选页签。'
             : state.exit_code === null ? '等待开始任务。'
-            : markerError || name + (state.exit_code === 0 ? '已完成。' : '未完成，请查看任务日志。'));
+            : captureError || name + (state.exit_code === 0 ? '已完成。' : '未完成，请查看任务日志。'));
         byId('paths').hidden = !state.session && !state.result;
         byId('sessionPath').textContent = state.session || '—';
         byId('resultPath').textContent = state.result || '—';
@@ -458,7 +465,7 @@ fetch('/presets').then(response => response.json()).then(({target, presets, rece
         const preset = presets[mode];
         if (typeof preset === 'string') values[mode].preset ??= preset;
     }
-    restoreMarkerSession(state.marker_resume);
+    for (const mode of captureModes) restoreCaptureSession(mode, state[mode + '_resume']);
     values.imu.geometry ??= presets.imu?.geometry;
     values.imu.imu_source ??= presets.imu?.source || 'icm42670';
     values.imu.imu_port ??= presets.imu?.rion?.port || 'auto';

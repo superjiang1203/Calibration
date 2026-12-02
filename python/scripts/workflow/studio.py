@@ -33,6 +33,11 @@ COMMANDS = {
 }
 PREVIEW_PROFILES = {"galaxy": "configs/cameras/galaxy.json",
                     "vcamera": "configs/cameras/vcamera_color.json"}
+CAPTURE_TYPES = {"marker": "marker_geometry", "pivot": "marker_pivot"}
+CAPTURE_OPTIONS = {
+    "marker": ("preset", "camera", "camera_intrinsics"),
+    "pivot": ("preset", "camera", "camera_intrinsics", "geometry", "pivot_imu_mount", "imu_port"),
+}
 PATH_FIELDS = {"preset", "session", "calibration_dir", "geometry", "intrinsics",
                "frame", "camera_intrinsics", "factory_output", "imu_port", "camera", "imu_source", "marker_dictionary",
                "pivot_imu_mount", "tracking_imu_mount", "tracking_imu_mode"}
@@ -102,19 +107,19 @@ class RecentPaths:
             saved[mode] = dict(fields if isinstance(fields, dict) else {}, **{key: value})
             self._write(saved)
 
-    def marker_resume(self):
-        resume = self._read().get("marker_resume")
+    def capture_resume(self, mode):
+        resume = self._read().get(f"{mode}_resume")
         if isinstance(resume, dict) and isinstance(resume.get("session"), str):
             return resume
         return None
 
-    def save_marker_resume(self, resume, completed_sessions=()):
+    def save_capture_resume(self, mode, resume, completed_sessions=()):
         with self.lock:
             saved = self._read()
-            saved["marker_resume"] = resume
-            marker = saved.get("marker")
-            if isinstance(marker, dict) and marker.get("session") in completed_sessions:
-                marker.pop("session")
+            saved[f"{mode}_resume"] = resume
+            fields = saved.get(mode)
+            if isinstance(fields, dict) and fields.get("session") in completed_sessions:
+                fields.pop("session")
             self._write(saved)
 
 
@@ -126,8 +131,8 @@ def marker_supplement_counts(value):
             and type(count) is int and count > 0}
 
 
-def find_marker_resume(root, list_names, read_metadata, saved=None):
-    """Select only the latest marker session so completed runs clear the field."""
+def find_capture_resume(mode, root, list_names, read_metadata, saved=None):
+    """Select the latest capture of this type so completed runs clear the field."""
     if saved:
         path = root.joinpath(saved["session"])
         candidates = (path,)
@@ -143,8 +148,8 @@ def find_marker_resume(root, list_names, read_metadata, saved=None):
             if saved:
                 return saved
             continue
-        if (not isinstance(metadata, dict) or metadata.get("calibration_type") != "marker_geometry"
-                or "capture_group" not in metadata):
+        if (not isinstance(metadata, dict) or metadata.get("calibration_type") != CAPTURE_TYPES[mode]
+                or (mode == "marker" and "capture_group" not in metadata)):
             continue
         if metadata.get("calibration_complete") or (
             not saved and metadata.get("capture_complete") and "calibration_complete" not in metadata
@@ -164,6 +169,18 @@ def find_marker_resume(root, list_names, read_metadata, saved=None):
             sensors = metadata.get("sensors") or []
             if sensors and sensors[0].get("sensor_type") == "vcamera":
                 result["camera"] = "vcamera"
+        if mode == "pivot":
+            options = metadata.get("pivot_capture_options", {})
+            if isinstance(options, dict):
+                result.update({key: options[key] for key in CAPTURE_OPTIONS[mode]
+                               if isinstance(options.get(key), str)})
+            if "geometry" not in result and isinstance(metadata.get("pivot_geometry"), str):
+                result["geometry"] = metadata["pivot_geometry"]
+            setup = metadata.get("pivot_imu_setup")
+            if isinstance(setup, dict):
+                for key, field in (("pivot_imu_mount", "report"), ("imu_port", "port")):
+                    if key not in result and isinstance(setup.get(field), str):
+                        result[key] = setup[field]
         return result
     return None
 
@@ -179,10 +196,10 @@ class Studio:
         self.session = self.result = None
         self.closing = False
         self.recent = recent
-        self.marker_resume = recent.marker_resume() if recent else None
-        self.marker_capture_options = None
-        self.completed_marker_session = None
-        self.marker_resume_revision = 0
+        self.capture_resumes = {mode: recent.capture_resume(mode) if recent else None for mode in CAPTURE_TYPES}
+        self.capture_options = None
+        self.completed_sessions = dict.fromkeys(CAPTURE_TYPES)
+        self.resume_revisions = dict.fromkeys(CAPTURE_TYPES, 0)
 
     def snapshot(self):
         with self.lock:
@@ -195,15 +212,20 @@ class Studio:
                 session=self.session,
                 result=self.result,
                 logs=list(self.logs),
-                marker_resume=self.marker_resume,
-                completed_marker_session=self.completed_marker_session,
+                **{f"{mode}_resume": resume for mode, resume in self.capture_resumes.items()},
+                **{f"completed_{mode}_session": path for mode, path in self.completed_sessions.items()},
             )
         snapshot.update(self.preview_state(snapshot["running"], snapshot["url"]))
         return snapshot
 
-    def restore_marker_resume(self):
+    def restore_capture_resumes(self):
         with self.lock:
-            revision, saved = self.marker_resume_revision, self.marker_resume
+            revisions, saved = dict(self.resume_revisions), dict(self.capture_resumes)
+
+        def restore(root, list_names, read_metadata):
+            return {mode: find_capture_resume(mode, root, list_names, read_metadata, resume)
+                    for mode, resume in saved.items()}
+
         try:
             if self.args.ssh:
                 from paramiko import SSHException
@@ -216,37 +238,40 @@ class Studio:
                         def read_metadata(path):
                             with sftp.open(str(path), "rb") as handle:
                                 return handle.read().decode("utf-8-sig")
-                        restored = find_marker_resume(root, lambda path: sftp.listdir(str(path)), read_metadata, saved)
+                        restored = restore(root, lambda path: sftp.listdir(str(path)), read_metadata)
                 except SSHException:
                     return
             else:
-                restored = find_marker_resume(
+                restored = restore(
                     PROJECT_ROOT, lambda path: [entry.name for entry in path.iterdir()],
-                    lambda path: path.read_text(encoding="utf-8-sig"), saved,
+                    lambda path: path.read_text(encoding="utf-8-sig"),
                 )
         except (OSError, ValueError, KeyError, RuntimeError, EOFError, ImportError):
             return
         with self.lock:
-            if self.marker_resume_revision == revision and restored != saved:
+            for mode, resume in restored.items():
+                previous = saved[mode]
+                if self.resume_revisions[mode] != revisions[mode] or resume == previous:
+                    continue
                 completed = []
-                if saved and restored is None:
-                    completed.append(saved["session"])
-                    manual = self.recent.read().get("marker", {}).get("session") if self.recent else None
-                    if self.same_marker_session(manual, saved["session"]):
+                if previous and resume is None:
+                    completed.append(previous["session"])
+                    manual = self.recent.read().get(mode, {}).get("session") if self.recent else None
+                    if self.same_capture_session(manual, previous["session"]):
                         completed.append(manual)
-                self.set_marker_resume(restored, completed)
+                self.set_capture_resume(mode, resume, completed)
 
-    def set_marker_resume(self, resume, completed_sessions=()):
-        self.marker_resume = resume
-        self.marker_resume_revision += 1
+    def set_capture_resume(self, mode, resume, completed_sessions=()):
+        self.capture_resumes[mode] = resume
+        self.resume_revisions[mode] += 1
         if self.recent:
             try:
-                self.recent.save_marker_resume(resume, completed_sessions)
+                self.recent.save_capture_resume(mode, resume, completed_sessions)
             except OSError as error:
-                self.logs.append(f"保存 Marker 续采会话失败：{error}")
+                self.logs.append(f"保存续采会话失败：{error}")
 
     @staticmethod
-    def same_marker_session(a, b):
+    def same_capture_session(a, b):
         if not a or not b:
             return False
         a, b = (PurePosixPath(value.replace("\\", "/")) for value in (a, b))
@@ -297,7 +322,7 @@ class Studio:
             offline = command in ("calibrate", "verify", "detect")
             if offline and not session:
                 raise ValueError("请输入已有采集会话路径")
-            if session and not (offline or mode in ("marker", "imu")):
+            if session and not (offline or mode in (*CAPTURE_TYPES, "imu")):
                 raise ValueError("该操作不支持会话路径")
             if bool(calibration_dir) != (command == "verify"):
                 raise ValueError("复核需要指定标定结果目录")
@@ -465,15 +490,18 @@ class Studio:
             self.logs.clear()
             self.phase = "solve" if offline else None
             self.session, self.result = session, None
-            self.marker_capture_options = None
-            if mode == "marker":
-                self.completed_marker_session = None
-                if command in ("run", "capture", "calibrate"):
-                    self.marker_capture_options = {
-                        "preset": preset or self.config[mode],
-                        "camera": camera or "",
-                        "camera_intrinsics": camera_intrinsics or "",
-                    }
+            self.capture_options = None
+            if mode in CAPTURE_TYPES:
+                self.completed_sessions[mode] = None
+                options = {
+                    "preset": preset or self.config[mode],
+                    "camera": camera or "",
+                    "camera_intrinsics": camera_intrinsics or "",
+                    "geometry": geometry or "",
+                    "pivot_imu_mount": pivot_imu_mount or "",
+                    "imu_port": (imu_port or "auto") if pivot_imu_mount else "",
+                }
+                self.capture_options = {key: options[key] for key in CAPTURE_OPTIONS[mode]}
             Thread(target=self.monitor, args=(process,), daemon=True).start()
 
     def monitor(self, process):
@@ -482,26 +510,33 @@ class Studio:
             for line in process.stdout:
                 line = line.strip()
                 with self.lock:
-                    if self.mode == "marker" and line == "CALIBRATION_MARKER_PHASE=solve":
-                        self.phase, self.url = "solve", None
-                        if self.marker_resume and self.same_marker_session(self.marker_resume["session"], self.session):
-                            resume = dict(self.marker_resume, capture_complete=True)
-                            resume.pop("missing_counts", None)
-                            self.set_marker_resume(resume)
-                    elif self.mode == "marker" and line == "CALIBRATION_MARKER_PHASE=paused":
-                        self.phase, self.url = "paused", None
-                    elif self.mode == "marker" and line.startswith("CALIBRATION_MARKER_SUPPLEMENT="):
+                    mode = self.mode
+                    phase_prefix = f"CALIBRATION_{mode.upper()}_PHASE="
+                    if mode in CAPTURE_TYPES and line.startswith(phase_prefix):
+                        phase = line.removeprefix(phase_prefix)
+                        if phase in ("solve", "paused"):
+                            self.phase, self.url = phase, None
+                            resume = self.capture_resumes[mode]
+                            if phase == "solve" and self.session:
+                                if resume and self.same_capture_session(resume["session"], self.session):
+                                    resume = dict(resume, capture_complete=True)
+                                    resume.pop("missing_counts", None)
+                                    self.set_capture_resume(mode, resume)
+                                elif mode == "pivot" and resume is None:
+                                    self.set_capture_resume(mode, dict(self.capture_options or {},
+                                                                       session=self.session, capture_complete=True))
+                    elif mode == "marker" and line.startswith("CALIBRATION_MARKER_SUPPLEMENT="):
                         try:
                             remaining = marker_supplement_counts(json.loads(line.partition("=")[2]))
                         except ValueError:
                             remaining = {}
                         if remaining and self.session:
                             self.phase, self.url = "needs_supplement", None
-                            resume = self.marker_resume
-                            if not resume or not self.same_marker_session(resume["session"], self.session):
-                                resume = self.marker_capture_options or {}
-                            self.set_marker_resume(dict(resume, session=self.session, capture_complete=False,
-                                                        missing_counts=remaining))
+                            resume = self.capture_resumes[mode]
+                            if not resume or not self.same_capture_session(resume["session"], self.session):
+                                resume = self.capture_options or {}
+                            self.set_capture_resume(mode, dict(resume, session=self.session, capture_complete=False,
+                                                               missing_counts=remaining))
                     elif line.startswith("CALIBRATION_CAPTURE_PORT="):
                         self.url = (
                             "http://127.0.0.1:" + str(int(line.split("=")[1])) + "/"
@@ -514,9 +549,9 @@ class Studio:
                     else:
                         if line.startswith("Capture session: "):
                             self.session = line.partition(": ")[2]
-                            if self.marker_capture_options is not None:
-                                self.set_marker_resume(dict(self.marker_capture_options, session=self.session,
-                                                            capture_complete=False))
+                            if self.capture_options is not None and self.phase != "solve":
+                                self.set_capture_resume(mode, dict(self.capture_options, session=self.session,
+                                                                   capture_complete=False))
                         if line.startswith(("Results: ", "Calibration results: ", "Saved geometry: ", "Saved OpenCV YAML: ")):
                             self.result = line.partition(": ")[2]
                         if self.mode == "marker" and line.startswith("Saved geometry: "):
@@ -524,18 +559,19 @@ class Studio:
                         self.logs.append(line)
         code = process.wait()
         with self.lock:
-            if code == 0 and geometry_saved and self.session:
-                self.completed_marker_session = self.session
-                resume = self.marker_resume
+            mode = self.mode
+            if code == 0 and self.session and (geometry_saved or (mode == "pivot" and self.phase == "solve")):
+                self.completed_sessions[mode] = self.session
+                resume = self.capture_resumes[mode]
                 completed = [self.session]
-                if resume and self.same_marker_session(resume["session"], self.session):
+                if resume and self.same_capture_session(resume["session"], self.session):
                     completed.append(resume["session"])
                     resume = None
                 if self.recent:
-                    manual = self.recent.read().get("marker", {}).get("session")
-                    if self.same_marker_session(manual, self.session):
+                    manual = self.recent.read().get(mode, {}).get("session")
+                    if self.same_capture_session(manual, self.session):
                         completed.append(manual)
-                self.set_marker_resume(resume, completed)
+                self.set_capture_resume(mode, resume, completed)
             self.process, self.url, self.exit_code = None, None, code
 
     def stop(self, *, shutdown=False, timeout=12):
@@ -545,7 +581,7 @@ class Studio:
                 return
             if self.mode != "imu" and not shutdown:
                 raise ValueError("在采集页点击「结束采集」，以保存会话并完成当前任务。")
-            capture_url = self.url if shutdown and self.mode == "marker" else None
+            capture_url = self.url if shutdown and self.mode in CAPTURE_TYPES else None
         paused = False
         if capture_url and process.poll() is None:
             try:
@@ -591,7 +627,7 @@ def main(argv=None):
     scope_key = hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:24]
     recent = RecentPaths(PROJECT_ROOT / "configs" / "studio.local" / f"{scope_key}.json")
     studio = Studio(args, json.loads(args.config.read_text(encoding="utf-8-sig")), recent)
-    Thread(target=studio.restore_marker_resume, daemon=True).start()
+    Thread(target=studio.restore_capture_resumes, daemon=True).start()
     page = Path(__file__).with_suffix(".html").read_bytes()
 
     class Handler(BaseHTTPRequestHandler):

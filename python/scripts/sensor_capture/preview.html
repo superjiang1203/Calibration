@@ -371,7 +371,8 @@ async function refresh() {
         document.querySelector('#captureTitle').textContent = document.title = state.title || '相机采集';
         renderDevices(state.devices);
         const group = state.group;
-        previousGroup.hidden = nextGroup.hidden = pause.hidden = !group;
+        previousGroup.hidden = nextGroup.hidden = !group;
+        pause.hidden = !state.can_pause;
         previousGroup.disabled = !group?.can_previous;
         nextGroup.disabled = !group?.can_advance;
         pause.disabled = pausing;
@@ -382,11 +383,11 @@ async function refresh() {
         video.textContent = videoPending ? (state.video_requested ? '正在开始录像…' : '正在保存录像…')
             : videoRecording ? '停止录像并保存 MP4' : '开始录像';
         video.disabled = videoPending || (!videoRecording && !state.can_save);
-        save.textContent = state.group ? '保存一张（空格）' : '采集一组（空格）';
+        save.textContent = state.can_pause ? '保存一张（空格）' : '采集一组（空格）';
         finish.textContent = group ? '结束采集并标定' : '结束采集';
         groupStatus.hidden = !state.group;
         const shot = state.marker_save_feedback;
-        markerSaveFeedback.hidden = !state.group || !shot;
+        markerSaveFeedback.hidden = !state.can_pause || !shot;
         markerSaveFeedback.textContent = shot?.message || '';
         markerRanges.hidden = !state.group || state.state !== 'connected';
         if (!markerRanges.hidden) {
