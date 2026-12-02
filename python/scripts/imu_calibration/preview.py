@@ -37,6 +37,7 @@ from ..sensor_capture.galaxy_controls import (
 from .attitude import ImuState, project_imu_axes
 from .alignment import refit_translation
 from .mount import MountSession
+from ..session_storage import timestamp_directory
 from .report_path import REPORT_NAME, resolve_report
 from .rion import receive as receive_rion
 from .relay import forward
@@ -426,7 +427,7 @@ def main():
         tip = np.asarray(geometry.get("tip_offset"), dtype=float)
         if tip.shape == (3,) and np.isfinite(tip).all():
             tip_offset = tip.tolist()
-    report_path = args.mount_output.resolve() / f"imu_mount_{time.time_ns()}" / REPORT_NAME
+    report_path = timestamp_directory(args.mount_output.resolve(), create=False) / REPORT_NAME
     if args.mount_session is not None:
         report_path = resolve_report(args.mount_session.resolve())
     mount = MountSession(calibration_sha, tip_offset, geometry_bytes.decode("utf-8"), report_path, args.camera)

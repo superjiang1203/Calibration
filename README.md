@@ -42,7 +42,7 @@ Marker、竖轴定位和 IMU 页可以选择 Galaxy 或 Vcamera。选 Vcamera �
 
 使用瑞芬 IMU406 时，在 IMU 预览选择「瑞芬 IMU406」，填写 **相机执行主机**上的串口。用 `--local` 时由本机读取，例如 Windows 的 `COM5` 或 Linux 的 `/dev/ttyUSB0`。用 `--ssh camera-lab` 时由远端 Linux 读取，填写 `/dev/ttyUSB0` 或稳定的 `/dev/serial/by-id/…`。执行主机上只有一个 USB 串口时可保留 `auto`。串口默认使用 RION 68 协议、115200 波特、8N1、设备地址 0，可在 `configs/studio.json` 的 `imu.rion` 中调整。页面显示姿态、三轴加速度和三轴角速度。使用 ICM42670 / JY931 的 SSH 预览时，在 SSH 配置中用 `imu_bridge` 指定远端 Linux 桥接程序的绝对路径。
 
-在 IMU 预览连接相机后，固定相机，改变靶标的俯仰和滚转，尽量让两个不同平面的码同时可见。停稳后按空格采样。至少采 8 个训练姿态后，点击「下一组」或按 N 进入独立验证组，再用空格采至少 4 个新姿态。瑞芬 IMU406 用静态加速度方向标定安装旋转，页面显示留出误差和逐组删除复算结果。新会话保存在执行主机的 `data/imu_mount_<时间戳>/`，重开时可填写该目录或旧报告续采。详见 [IMU 预览与安装旋转标定](python/scripts/imu_calibration/README.md)。
+在 IMU 预览连接相机后，固定相机，改变靶标的俯仰和滚转，尽量让两个不同平面的码同时可见。停稳后按空格采样。至少采 8 个训练姿态后，点击「下一组」或按 N 进入独立验证组，再用空格采至少 4 个新姿态。瑞芬 IMU406 用静态加速度方向标定安装旋转，页面显示留出误差和逐组删除复算结果。新会话保存在执行主机的 `data/YYYYMMDD_HHMMSS_ffffff/`，重开时可填写该目录或旧报告续采。详见 [IMU 预览与安装旋转标定](python/scripts/imu_calibration/README.md)。
 
 Galaxy 和 Vcamera 配对时，程序在同一采集轮次读取两路图像。采集时保持棋盘和相机静止，两路的曝光时刻由各自设备决定。
 

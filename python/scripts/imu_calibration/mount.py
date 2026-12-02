@@ -9,6 +9,7 @@ from threading import Lock
 import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
+from ..session_storage import timestamp_directory
 from .report_path import LEGACY_REPORT_NAME, REPORT_NAME
 
 
@@ -261,7 +262,7 @@ class MountSession:
             if self.report_path is not None and self.report_path.exists():
                 parent = self.report_path.parent
                 root = parent.parent if self.report_path.name in (REPORT_NAME, LEGACY_REPORT_NAME) else parent
-                self.report_path = root / f"imu_mount_{time.time_ns()}" / REPORT_NAME
+                self.report_path = timestamp_directory(root, create=False) / REPORT_NAME
 
     def next_group(self):
         with self.lock:
