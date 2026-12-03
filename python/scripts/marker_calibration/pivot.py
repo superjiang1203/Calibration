@@ -15,6 +15,7 @@ from .geometry import MARKER_OBSERVATION_LIMIT_PX, filter_view_markers, marker_p
 from .marker_io import create_detector, detect, load_camera
 
 
+MAX_PIVOT_TRAIN_RMS_MM = 0.5
 MIN_PIVOT_TRAIN_IMAGES = 12
 MIN_PIVOT_VALIDATION_IMAGES = 6
 
@@ -429,6 +430,7 @@ def main(argv=None):
             "session": str(args.session) if args.session else None, "geometry": str(args.geometry),
             "intrinsics": str(args.intrinsics), "validation_split": split_method,
             "marker_pnp_rms_limit_px": MARKER_OBSERVATION_LIMIT_PX,
+            "max_train_rms_mm": MAX_PIVOT_TRAIN_RMS_MM,
             "max_validation_rms_mm": args.max_validation_rms_mm,
             "train_accepted": len(train), "validation_accepted": len(test),
         })
@@ -439,7 +441,7 @@ def main(argv=None):
         offset, center, singular = solve_pivot(
             np.asarray(rotations),
             np.asarray(translations),
-            args.max_validation_rms_mm,
+            MAX_PIVOT_TRAIN_RMS_MM,
         )
     except ValueError as error:
         parser.error(str(error))
@@ -454,6 +456,7 @@ def main(argv=None):
         "train_rejected": train_rejected,
         "validation_rejected": test_rejected,
         "marker_pnp_rms_limit_px": MARKER_OBSERVATION_LIMIT_PX,
+        "max_train_rms_mm": MAX_PIVOT_TRAIN_RMS_MM,
         "max_validation_rms_mm": args.max_validation_rms_mm,
     }
     for label, rows in (("train", train), ("validation", test)):
@@ -470,13 +473,13 @@ def main(argv=None):
                 for (_, _, record), e in zip(rows, errors)
             ],
         }
-    report["export_allowed"] = report["train"]["rms_mm"] < args.max_validation_rms_mm
+    report["export_allowed"] = report["train"]["rms_mm"] < MAX_PIVOT_TRAIN_RMS_MM
     report["passed"] = (report["export_allowed"] and len(test) >= MIN_PIVOT_VALIDATION_IMAGES
-                        and report["validation"]["rms_mm"] <= args.max_validation_rms_mm)
+                        and report["validation"]["rms_mm"] < args.max_validation_rms_mm)
     if imu_comparison is not None and test:
         visual_r, visual_t, _ = zip(*optical_train)
         visual_offset, visual_center, _ = solve_pivot(np.asarray(visual_r), np.asarray(visual_t),
-                                                     args.max_validation_rms_mm)
+                                                     MAX_PIVOT_TRAIN_RMS_MM)
         visual_errors = [np.linalg.norm(r @ visual_offset + t - visual_center) for r, t, _ in optical_test]
         visual_rms = float(np.sqrt(np.mean(np.square(visual_errors))))
         imu_comparison["visual_validation_rms_mm"] = visual_rms
@@ -489,7 +492,7 @@ def main(argv=None):
     validation_rms = report["validation"]["rms_mm"]
     validation_text = f"{validation_rms:.3f} mm" if validation_rms is not None else "unavailable"
     print(f"Pivot RMS: train {report['train']['rms_mm']:.3f} mm ({len(train)} frames), "
-          f"validation {validation_text} ({len(test)} frames), limit {args.max_validation_rms_mm:g} mm.", flush=True)
+          f"validation {validation_text} ({len(test)} frames), limits: train < {MAX_PIVOT_TRAIN_RMS_MM:g} mm, validation < {args.max_validation_rms_mm:g} mm.", flush=True)
     if not report["export_allowed"]:
         print("Training RMS must be below the limit to export tip_offset.", flush=True)
         return 1

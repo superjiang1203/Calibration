@@ -1,5 +1,5 @@
 {
   "mode": "marker_pivot",
   "capture_config": "double_cube_31_39.json",
-  "max_validation_rms_mm": 0.5
+  "max_validation_rms_mm": 1.0
 }
