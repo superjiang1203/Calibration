@@ -29,6 +29,7 @@ COMMANDS = {
     "marker": ("run", "capture", "calibrate", "detect"),
     "pivot": ("run", "capture", "calibrate"),
     "imu": ("preview",),
+    "imu_calibration": ("preview",),
     "vcamera": ("capture", "devices", "inspect", "frame"),
 }
 PREVIEW_PROFILES = {"galaxy": "configs/cameras/galaxy.json",
@@ -317,7 +318,7 @@ class Studio:
             offline = command in ("calibrate", "verify", "detect")
             if offline and not session:
                 raise ValueError("请输入已有采集会话路径")
-            if session and not (offline or mode in (*CAPTURE_TYPES, "imu")):
+            if session and not (offline or mode in (*CAPTURE_TYPES, "imu_calibration")):
                 raise ValueError("该操作不支持会话路径")
             if bool(calibration_dir) != (command == "verify"):
                 raise ValueError("复核需要指定标定结果目录")
@@ -327,8 +328,8 @@ class Studio:
                 or not tracking or geometry or intrinsics
             ):
                 raise ValueError("直接识别只在相机预览中使用，并需要选择码字典。")
-            if ((mode not in ("imu", "pivot") and not tracking and (geometry or intrinsics))
-                    or (mode == "imu" and preset) or (mode == "pivot" and intrinsics)):
+            if ((mode not in ("imu", "imu_calibration", "pivot") and not tracking and (geometry or intrinsics))
+                    or (mode in ("imu", "imu_calibration") and preset) or (mode == "pivot" and intrinsics)):
                 raise ValueError("参数与当前模式不匹配")
             if mode == "pivot" and not geometry:
                 raise ValueError("请选择已经标定好的 Marker 几何 YAML。")
@@ -336,8 +337,8 @@ class Studio:
                 raise ValueError("IMU 辅助需要选择相机的几何识别与末端标定 YAML。")
             if tracking_imu_mode is not None and (tracking_imu_mode not in ("tilt", "full") or not tracking_imu_mount):
                 raise ValueError("请选择有效的相机预览 IMU 模式和安装报告。")
-            if ((mode != "imu" and imu_source is not None)
-                    or (imu_port is not None and mode != "imu"
+            if ((mode not in ("imu", "imu_calibration") and imu_source is not None)
+                    or (imu_port is not None and mode not in ("imu", "imu_calibration")
                         and not (mode == "pivot" and pivot_imu_mount) and not tracking_imu_mount)
                     or (pivot_imu_mount is not None and mode != "pivot")):
                 raise ValueError("串口选项用于 IMU 预览或已启用 IMU 辅助的竖轴定位。")
@@ -345,7 +346,7 @@ class Studio:
                 raise ValueError("Galaxy 追踪需要几何 YAML 和内参 YAML。RGB 预览自动读取 SDK 内参。")
             if bool(frame) != (mode == "vcamera" and command == "frame"):
                 raise ValueError("保存测试帧需要指定 PNG 路径")
-            if camera is not None and (camera not in ("galaxy", "vcamera") or mode not in ("intrinsics", "marker", "pivot", "imu")):
+            if camera is not None and (camera not in ("galaxy", "vcamera") or mode not in ("intrinsics", "marker", "pivot", "imu", "imu_calibration")):
                 raise ValueError("此任务不支持该相机选项")
             capture_override = mode in ("marker", "pivot") and command in ("run", "capture") and camera is not None
             if bool(camera_intrinsics) != (capture_override and camera == "galaxy"):
@@ -364,8 +365,8 @@ class Studio:
                 if self.args.ssh
                 else ["--local"]
             )
-            if mode == "imu":
-                config = self.config[mode]
+            if mode in ("imu", "imu_calibration"):
+                config = self.config["imu"]
                 source = imu_source or config.get("source", "icm42670")
                 if source not in ("icm42670", "rion_imu406") or (imu_port and source != "rion_imu406"):
                     raise ValueError("请选择有效的 IMU 数据源和串口。")
@@ -382,6 +383,8 @@ class Studio:
                     source,
                     *location,
                 ]
+                if mode == "imu":
+                    arguments.append("--preview-only")
                 if source == "rion_imu406":
                     rion = config.get("rion", {})
                     arguments.extend(("--imu-port", imu_port or rion.get("port") or "auto",
@@ -574,7 +577,7 @@ class Studio:
             process = self.process
             if process is None:
                 return
-            if self.mode != "imu" and not shutdown:
+            if self.mode not in ("imu", "imu_calibration") and not shutdown:
                 raise ValueError("在采集页点击「结束采集」，以保存会话并完成当前任务。")
             capture_url = self.url if shutdown and self.mode in CAPTURE_TYPES else None
         paused = False

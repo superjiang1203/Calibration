@@ -32,7 +32,7 @@ input[type=number]{width:7em}
 <p id="roiQuality"></p><p id="driftStatus">等待有效的视觉和 IMU 数据…</p></section>
 <details class="panel camera-options"><summary>全景相机画面</summary>
 <div class="cameraView"><img id="cameraImage" alt="实时相机全景"><canvas id="cameraImu"></canvas></div></details>
-<section class="panel imu-options" aria-labelledby="mountTitle">
+<section id="mountPanel" class="panel imu-options" aria-labelledby="mountTitle">
 <h3 id="mountTitle">IMU 安装旋转标定</h3>
 <p>保持相机固定。绕不同轴倾斜、滚转靶标，画面中保留至少两个非共面码，停稳约 1 秒后采样。</p>
 <p><button id="mountPrevious" onclick="mountCommand('previous')" aria-pressed="true" disabled>标定组（T）</button>
@@ -76,7 +76,7 @@ let mountPhase = 'train';
 let mountFinished = false;
 const mountValidation = document.getElementById('mountNext');
 const mountTraining = document.getElementById('mountPrevious');
-bindCaptureShortcuts(document.getElementById('mountSample'), mountValidation, mountTraining, mountTraining, mountValidation);
+if (!document.getElementById("mountPanel").hidden) bindCaptureShortcuts(document.getElementById('mountSample'), mountValidation, mountTraining, mountTraining, mountValidation);
 
 function updateCameraControls() {
     const settingLocked = changingSetting || settingPendingRemote;

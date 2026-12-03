@@ -54,6 +54,7 @@ pre { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: a
         <button data-mode="marker">Marker 几何标定</button>
         <button data-mode="pivot">竖轴定位</button>
         <button data-mode="imu">IMU 预览</button>
+        <button data-mode="imu_calibration">IMU 标定</button>
     </nav>
     <main>
         <section class="card task-config" aria-labelledby="modeTitle">
@@ -147,6 +148,11 @@ const modes = {
         help: '在工作台查看视觉与 IMU 姿态。SSH 模式支持本机 YAML 路径和远端 Linux 绝对路径。',
         fields: ['camera', 'imu_source', 'geometry', 'intrinsics'], actions: [['preview', '打开 IMU 预览', 'geometry', 'intrinsics']]
     },
+    imu_calibration: {
+        help: '采集标定和验证姿态，求解 IMU 安装旋转。',
+        fields: ['camera', 'imu_source', 'geometry', 'intrinsics'],
+        actions: [['preview', '打开 IMU 标定', 'geometry', 'intrinsics']]
+    },
     vcamera: {
         help: '打开图漾 RGB 实时预览，也可以枚举设备、检查控制项或保存测试帧。',
         fields: ['preset', 'marker_dictionary', 'geometry', 'tracking_imu_mount', 'tracking_imu_mode', 'imu_port', 'frame'], actions: [
@@ -175,17 +181,18 @@ function renderPanel() {
     const mode = modes[selected];
     const selectedCamera = values[selected].camera;
     const cameraOverride = ['marker', 'pivot'].includes(selected) && selectedCamera;
-    const useFactoryImu = selected === 'imu' && selectedCamera === 'vcamera';
+    const imuPage = ['imu', 'imu_calibration'].includes(selected);
+    const useFactoryImu = imuPage && selectedCamera === 'vcamera';
     const factoryMode = selected === 'intrinsics' && selectedCamera === 'vcamera';
     const fields = factoryMode ? ['camera', 'preset', 'factory_output']
         : useFactoryImu ? ['camera', 'imu_source', 'geometry']
         : cameraOverride === 'galaxy' ? [...mode.fields, 'camera_intrinsics'] : mode.fields;
-    const visibleFields = selected === 'imu' && values.imu.imu_source === 'rion_imu406'
-        ? [...fields, 'imu_port', 'session'] : values[selected].marker_dictionary
+    const visibleFields = imuPage && values[selected].imu_source === 'rion_imu406'
+        ? [...fields, 'imu_port', ...(selected === 'imu_calibration' ? ['session'] : [])] : values[selected].marker_dictionary
             ? fields.filter(key => !['geometry', 'intrinsics', 'tracking_imu_mount', 'tracking_imu_mode', 'imu_port'].includes(key)) : fields;
     const actions = factoryMode
         ? [['capture', '打开 RGB 预览'], ['factory', '读取出厂内参', 'factory_output']]
-        : useFactoryImu ? [['preview', '打开 IMU 预览', 'geometry']] : mode.actions;
+        : useFactoryImu ? [['preview', mode.actions[0][1], 'geometry']] : mode.actions;
     byId('modeTitle').textContent = nav.find(button => button.dataset.mode === selected).textContent;
     const resume = state[selected + '_resume'];
     const needsSupplement = markerSupplementText(resume);
@@ -204,10 +211,10 @@ function renderPanel() {
         const previewTracking = ['galaxy', 'vcamera'].includes(selected);
         const trackingTitle = key === 'geometry' ? 'Marker 几何或末端 YAML（执行主机，可选）'
             : key === 'intrinsics' ? '追踪用相机内参 YAML（执行主机）' : title;
-        const fieldTitle = selected === 'imu' && key === 'session'
+        const fieldTitle = selected === 'imu_calibration' && key === 'session'
             ? '续采目录或报告（执行主机，留空新建）' : selected === 'pivot' && key === 'geometry'
             ? '已标定的 Marker 几何 YAML（执行主机）'
-            : selected === 'imu' && ['geometry', 'intrinsics'].includes(key)
+            : imuPage && ['geometry', 'intrinsics'].includes(key)
                 ? title.replace('本机', '') : previewTracking ? trackingTitle : title;
         label.append(fieldTitle, field);
         if (key === 'camera') {
@@ -262,12 +269,13 @@ function renderPanel() {
         button.dataset.required = required.join(',');
         button.onclick = () => {
             const payload = {command};
-            if (selectedCamera && (overrideCapture || factoryMode || selected === 'imu')) payload.camera = selectedCamera;
+            if (selectedCamera && (overrideCapture || factoryMode || imuPage)) payload.camera = selectedCamera;
             const usePreset = mode.fields.includes('preset') && command !== 'devices';
             const optional = usePreset ? ['preset'] : [];
-            if (selected === 'imu') {
+            if (imuPage) {
                 optional.push('imu_source');
-                if (values.imu.imu_source === 'rion_imu406') optional.push('imu_port', 'session');
+                if (values[selected].imu_source === 'rion_imu406') optional.push('imu_port');
+                if (selected === 'imu_calibration' && values[selected].imu_source === 'rion_imu406') optional.push('session');
             }
             if (selected === 'pivot') {
                 optional.push('pivot_imu_mount');
@@ -409,7 +417,7 @@ async function refresh() {
         }
         updateControls();
         const name = nav.find(button => button.dataset.mode === state.mode)?.textContent || '';
-        byId('stop').hidden = !(state.running && state.mode === 'imu');
+        byId('stop').hidden = !(state.running && ['imu', 'imu_calibration'].includes(state.mode));
         const workspace = byId('workspace');
         if (state.url && workspace.getAttribute('src') !== state.url) workspace.src = state.url;
         if (!state.url && workspace.hasAttribute('src')) workspace.removeAttribute('src');
@@ -456,6 +464,7 @@ fetch('/presets').then(response => response.json()).then(({target, presets, rece
     values.imu.imu_port ??= presets.imu?.rion?.port || 'auto';
     galaxyIntrinsicsPreset = presets.intrinsics || galaxyIntrinsicsPreset;
     values.imu.intrinsics ??= presets.imu?.intrinsics;
+    for (const key of ['geometry', 'intrinsics', 'imu_source', 'imu_port']) values.imu_calibration[key] ??= values.imu[key];
     renderPanel();
 }).catch(() => { byId('target').textContent = '读取失败'; });
 refresh();

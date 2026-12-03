@@ -85,6 +85,7 @@ def launch_local(args, producer):
             "127.0.0.1",
             "--port",
             str(args.port),
+            *(["--preview-only"] if args.preview_only else []),
             "--start-paused",
         ],
         cwd=ROOT,
@@ -138,6 +139,7 @@ def main():
     parser.add_argument("--imu-source", choices=("icm42670", "rion_imu406"), default="icm42670")
     parser.add_argument("--imu-port", default="auto")
     parser.add_argument("--mount-session")
+    parser.add_argument("--preview-only", action="store_true")
     parser.add_argument("--imu-baud", type=int, default=115200)
     parser.add_argument("--imu-address", type=int, default=0)
     parser.add_argument("--port", type=int, default=8879)
@@ -246,6 +248,7 @@ def main():
                     "127.0.0.1",
                     "--port",
                     str(args.remote_port),
+                    *(["--preview-only"] if args.preview_only else []),
                     "--start-paused",
                 ]
             )

@@ -474,8 +474,6 @@ def _capture_session(config, session, camera, resume, view):
         # Older sessions labeled validation automatically. The original captures
         # now stay in the calibration group until the operator captures validation.
         metadata['capture_split'] = 'train'
-        if any(record.get('split') == 'test' for record in metadata['saved_views']):
-            metadata.pop('capture_supplement', None)
         for record in metadata['saved_views']:
             record['split'] = 'train'
     split_counts = Counter(record['split'] for record in metadata['saved_views'])

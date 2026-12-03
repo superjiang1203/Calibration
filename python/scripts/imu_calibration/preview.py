@@ -390,6 +390,7 @@ def main():
     parser.add_argument("--imu-bridge")
     parser.add_argument("--mount-output", type=Path, default=Path("data"))
     parser.add_argument("--mount-session", type=Path)
+    parser.add_argument("--preview-only", action="store_true")
     parser.add_argument("--settings-root", type=Path)
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8788)
@@ -581,7 +582,8 @@ def main():
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
-                self.wfile.write(PAGE.encode())
+                page = PAGE.replace('id="mountPanel"', 'id="mountPanel" hidden') if args.preview_only else PAGE
+                self.wfile.write(page.encode())
                 return
             if self.path == "/image_zoom.js":
                 self.send_response(200)
@@ -589,6 +591,9 @@ def main():
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(IMAGE_ZOOM)
+                return
+            if args.preview_only and self.path.startswith("/imu/mount/"):
+                self.send_error(404)
                 return
             if self.path == "/imu/mount/report":
                 self.send_response(200)
@@ -677,6 +682,9 @@ def main():
                 self.wfile.write(json.dumps({"error": "正在等待相机参数回读"}).encode())
                 return
             if self.path in mount_commands:
+                if args.preview_only:
+                    self.send_error(404)
+                    return
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
                     if not 0 <= length <= 4096:
