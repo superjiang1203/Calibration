@@ -4,61 +4,169 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>相机采集</title>
 <style>
-body { font: 14px system-ui, sans-serif; background: #15212c; color: #ecf2f7; margin: 12px; }
-h1 { margin: 0 0 8px; font-size: 18px; }
-button { padding: 4px 8px; margin-right: 4px; }
+:root {
+    color-scheme: dark;
+    --base: #0d1118;
+    --surface: #141b25;
+    --raised: #1b2431;
+    --border: #2a3645;
+    --text: #e7eef7;
+    --muted: #9cacc0;
+    --accent: #62d1c5;
+    --danger: #f18e8e;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; padding: clamp(10px, 1.4vw, 18px); font: 13px/1.5 Inter, system-ui, sans-serif; background: var(--base); color: var(--text); }
+.capture-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 9px; }
+h1 { margin: 0; font-size: 18px; font-weight: 650; }
+button, input { font: inherit; }
+button {
+    min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 7px;
+    color: var(--text); background: var(--raised); cursor: pointer; white-space: nowrap;
+}
+button:hover:not(:disabled) { background: #243345; border-color: #45586d; }
+button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:disabled { color: #738398; background: #171f2a; cursor: default; }
+button.primary:not(:disabled) { color: #0b2727; background: var(--accent); border-color: var(--accent); font-weight: 650; }
+button.primary:hover:not(:disabled) { background: #8ce0d7; border-color: #8ce0d7; }
+button.finish { background: transparent; }
+button.finish:not(:disabled) { color: var(--accent); border-color: #37645e; }
+button.recording:not(:disabled) { color: var(--danger); border-color: #734b56; }
+button kbd {
+    display: inline-block; margin-inline-start: 6px; padding: 0 4px; border: 1px solid currentColor;
+    border-radius: 4px; font: 10px/15px ui-monospace, monospace; opacity: .78;
+}
+.toolbar { background: var(--surface); border: 1px solid var(--border); border-radius: 9px; }
+.toolbar-row, .toolbar-group, #singleConnection, #devices, #cameraControls, .device, .settings-camera {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+}
+.toolbar-row { padding: 7px 8px; gap: 6px 0; }
+.toolbar-row + .toolbar-row { border-top: 1px solid var(--border); }
+.toolbar-group { min-width: 0; padding: 0 8px; border-inline-end: 1px solid var(--border); }
+.toolbar-group:last-child { border-inline-end: 0; }
+.toolbar-group:empty, .toolbar-group:not(:has(> :not([hidden]))) { display: none; }
+.toolbar-group:has(> #devices:empty):has(> #singleConnection[hidden]),
+.toolbar-group:has(> #cameraControls:empty):has(> #settingFeedback:empty) { display: none; }
+.device { gap: 5px 8px; }
+.device + .device, .settings-camera + .settings-camera { border-inline-start: 1px solid var(--border); padding-inline-start: 8px; }
+.device button { min-height: 29px; }
+.device-name, .settings-heading { color: var(--text); font-weight: 600; }
+.device-state { color: var(--muted); font-size: 12px; }
+.status-pill { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--muted); font-size: 12px; }
+.status-pill::before, .device-state::before {
+    content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+    background: #738398; vertical-align: 2px;
+}
+.device-state::before { margin-inline-end: 5px; }
+[data-state="connected"]::before { background: var(--accent); }
+[data-state="connecting"]::before, [data-state="disconnecting"]::before { background: #edbf81; }
+[data-state="failed"] { color: var(--danger); }
+[data-state="failed"]::before { background: var(--danger); }
+.segments { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--base); }
+.segments button { min-height: 27px; border-color: transparent; padding: 2px 8px; background: transparent; color: var(--muted); }
+.segments button:disabled { background: transparent; }
+.segments button[aria-pressed="true"] { color: #a3f0e7; background: #203d42; border-color: #386760; font-weight: 650; opacity: 1; }
+.segments button[aria-pressed="true"] kbd { opacity: .82; }
+#captureSplitStatus { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+#cameraControls { gap: 6px 8px; color: var(--muted); }
+#cameraControls label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+#cameraControls .numeric-control {
+    display: inline-flex; align-items: center; gap: 3px; background: var(--base);
+    border: 1px solid var(--border); border-radius: 7px; padding-inline-end: 6px;
+}
+#cameraControls input {
+    width: 6em; min-height: 28px; padding: 3px 5px; color: var(--text); background: transparent;
+    border: 0; border-radius: 6px; font-variant-numeric: tabular-nums;
+}
+#cameraControls input:disabled { color: #738398; }
+.unit { min-width: 1.4em; font-size: 11px; }
+#settingFeedback { color: var(--muted); font-size: 12px; }
+#settingFeedback:empty { display: none; }
+.capture-info { display: flex; flex-wrap: wrap; gap: 2px 0; margin: 7px 0; color: var(--muted); font-size: 12px; }
+.capture-info p { margin: 0; padding: 0 8px; min-width: 0; overflow-wrap: anywhere; }
+.capture-info p:first-child { padding-inline-start: 0; }
+.capture-info p + p { border-inline-start: 1px solid var(--border); }
+.capture-info p:empty { display: none; }
+#groupStatus { color: var(--text); }
+#markerSaveFeedback[data-saved="true"] { color: var(--accent); }
+#markerSaveFeedback[data-saved="false"] { color: var(--danger); }
 img { display: block; margin: 0 auto; max-width: 100%; max-height: 75vh; }
-#previews { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; min-height: 12rem; padding: 8px; border: 1px solid #3a4a5c; background: #101923; }
+#previews {
+    display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; min-height: 12rem;
+    padding: 8px; border: 1px solid var(--border); border-radius: 9px; background: #101722;
+}
 #previews.paired { grid-template-columns: repeat(2,minmax(0,1fr)); }
 #previews.with-tip { grid-template-columns: minmax(12rem, min(28%, 24rem)) minmax(0,1fr); }
-#tipPreview { border-right: 1px solid #293544; padding-right: 8px; }
+#tipPreview { border-inline-end: 1px solid var(--border); padding-inline-end: 8px; }
 #tipReading { font-variant-numeric: tabular-nums; }
-#tipPreview small { color: #a9bacb; }
+#tipPreview small { color: var(--muted); }
 @media (max-width: 570px) {
     #previews.with-tip { grid-template-columns: minmax(9rem, 35%) minmax(0,1fr); }
+    .toolbar-row { padding-inline: 4px; }
+    .toolbar-group { padding-inline: 4px; }
+    .device + .device, .settings-camera + .settings-camera { padding-inline-start: 5px; }
 }
 #previews section { min-width: 0; text-align: center; align-self: start; }
-#previews section + section { border-left: 1px solid #293544; padding-left: 8px; }
-#previews .frame-wait { color: #a9bacb; min-height: 5rem; margin: 0; }
-#previewWait { grid-column: 1 / -1; }
-#previews h3 { margin: 0 0 8px; font-size: 15px; }
-#previewWait { color: #a9bacb; }
-[hidden] { display: none; }
-#cameraLog { max-height: 15rem; overflow: auto; background: #101923; padding: 12px; white-space: pre-wrap; }
-#devices { display: inline-flex; flex-wrap: wrap; gap: 6px 14px; }
-#devices p { margin: 0; }
-#cameraControls label { display: inline-block; margin: 3px 10px 3px 0; }
-#cameraControls input { width: 7em; }
-details { margin: 6px 0; }
-#captureSplitControls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
-#captureSplitControls[hidden] { display: none; }
-#captureSplitControls button[aria-pressed="true"] { background: #214759; color: #ecf2f7; border-color: #77afc6; }
-#captureSplitStatus { margin-inline-start: 4px; font-variant-numeric: tabular-nums; }
+#previews section + section { border-inline-start: 1px solid var(--border); padding-inline-start: 8px; }
+#previews .frame-wait { display: grid; place-items: center; color: var(--muted); min-height: 8rem; margin: 0; }
+#previewWait { display: grid; grid-column: 1 / -1; place-items: center; min-height: 10rem; margin: 0; color: var(--muted); text-align: center; }
+#previews h3 { margin: 0 0 8px; font-size: 13px; font-weight: 620; }
+.camera-log { margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.camera-log summary { padding: 6px 10px; color: var(--muted); cursor: pointer; }
+#cameraLog {
+    margin: 0; padding: 8px 10px; max-height: 12rem; overflow: auto; white-space: pre-wrap;
+    overflow-wrap: anywhere; background: var(--base); color: var(--muted); border-top: 1px solid var(--border);
+}
 </style>
-<h1 id="captureTitle">相机采集</h1>
-<div id="devices"></div>
-<div id="singleConnection">
-<button id="connect">连接相机</button>
-<button id="disconnect" disabled>断开相机</button>
+<header class="capture-heading">
+    <h1 id="captureTitle">相机采集</h1>
+    <span id="cameraState" class="status-pill" data-state="disconnected" role="status">已断开</span>
+</header>
+<div class="toolbar" aria-label="相机采集操作">
+    <div class="toolbar-row">
+        <div class="toolbar-group" role="group" aria-label="相机连接">
+            <div id="devices"></div>
+            <div id="singleConnection">
+                <button id="connect">连接相机</button>
+                <button id="disconnect" disabled>断开相机</button>
+            </div>
+        </div>
+        <div class="toolbar-group" role="group" aria-label="相机参数">
+            <div id="cameraControls"></div>
+            <span id="settingFeedback" role="status"></span>
+        </div>
+    </div>
+    <div class="toolbar-row">
+        <div id="captureSplitControls" class="toolbar-group" role="group" aria-label="采集用途" hidden>
+            <div class="segments">
+                <button id="trainSplit" aria-pressed="false" aria-keyshortcuts="T" hidden>标定组<kbd aria-hidden="true">T</kbd></button>
+                <button id="validationSplit" aria-pressed="false" aria-keyshortcuts="V" hidden>验证组<kbd aria-hidden="true">V</kbd></button>
+            </div>
+            <span id="captureSplitStatus" role="status"></span>
+        </div>
+        <div class="toolbar-group" role="group" aria-label="采集分组">
+            <button id="previousGroup" aria-keyshortcuts="P" hidden disabled>上一组<kbd aria-hidden="true">P</kbd></button>
+            <button id="nextGroup" aria-keyshortcuts="N" hidden disabled><span>下一组</span><kbd aria-hidden="true">N</kbd></button>
+        </div>
+        <div class="toolbar-group" role="group" aria-label="图像与录像">
+            <button id="save" class="primary" aria-keyshortcuts="Space" disabled><span>采集一组</span><kbd aria-hidden="true">Space</kbd></button>
+            <button id="video" hidden disabled>开始录像</button>
+        </div>
+        <div class="toolbar-group" role="group" aria-label="采集会话">
+            <button id="pause" hidden>保存进度并暂停</button>
+            <button id="finish" class="finish">结束采集</button>
+        </div>
+    </div>
 </div>
-<span id="cameraState" role="status">已断开</span>
-<button id="save" disabled>采集一组（空格）</button>
-<button id="video" hidden disabled>开始录像</button>
-<button id="previousGroup" hidden disabled>上一组（P）</button>
-<button id="nextGroup" hidden disabled>下一组（N）</button>
-<button id="pause" hidden>保存进度并暂停</button>
-<button id="finish">结束采集</button>
-<div id="captureSplitControls" role="group" aria-label="采集用途" hidden>
-    <button id="trainSplit" aria-pressed="false" hidden>标定组（T）</button>
-    <button id="validationSplit" aria-pressed="false" hidden>验证组（V）</button>
-    <span id="captureSplitStatus" role="status"></span>
+<div class="capture-info">
+    <p id="status" role="status"></p>
+    <p id="groupStatus" role="status" hidden></p>
+    <p id="markerSaveFeedback" role="status" hidden></p>
+    <p id="markerRanges" hidden></p>
+    <p id="previewTiming" hidden></p>
+    <p id="imuAlignment" role="status" hidden></p>
 </div>
-<p id="status" role="status">点击「连接相机」开始预览。</p>
-<p id="groupStatus" role="status" hidden></p>
-<p id="markerSaveFeedback" role="status" hidden></p>
-<p id="markerRanges" hidden></p>
-<p id="previewTiming" hidden></p>
-<p id="imuAlignment" role="status" hidden></p>
 <div id="previews" aria-label="实时相机画面">
     <p id="previewWait" role="status">等待连接相机…</p>
     <aside id="tipPreview" hidden>
@@ -69,9 +177,10 @@ details { margin: 6px 0; }
     </aside>
     <section id="primaryPreview" hidden><h3></h3><img id="preview" alt="标定相机预览"></section>
 </div>
-<div id="cameraControls"></div><p id="settingFeedback" role="status"></p>
-<h2>相机日志</h2>
-<pre id="cameraLog" tabindex="0">等待连接相机…</pre>
+<details id="cameraLogPanel" class="camera-log">
+    <summary>相机日志</summary>
+    <pre id="cameraLog" tabindex="0">等待连接相机…</pre>
+</details>
 <script src="/image_zoom.js"></script>
 <script>
 const previews = document.querySelector('#previews');
@@ -103,6 +212,7 @@ const finish = document.querySelector('#finish');
 const connect = document.querySelector('#connect');
 const disconnect = document.querySelector('#disconnect');
 const log = document.querySelector('#cameraLog');
+const logPanel = document.querySelector('#cameraLogPanel');
 const cameraControls = document.querySelector('#cameraControls');
 const stateLabel = document.querySelector('#cameraState');
 let busy = false, done = false, pausing = false;
@@ -336,20 +446,36 @@ function renderControls(settings, connected) {
         controlSignature = signature;
         cameraControls.replaceChildren();
         inputs.clear();
-        for (const [label, values] of Object.entries(settings)) {
-            for (const field of Object.keys(values)) {
+        const cameras = Object.entries(settings);
+        for (const [label, values] of cameras) {
+            const camera = document.createElement('div');
+            camera.className = 'settings-camera';
+            if (cameras.length > 1) {
+                const heading = document.createElement('span');
+                heading.className = 'settings-heading';
+                heading.textContent = label;
+                camera.append(heading);
+            }
+            for (const [field, range] of Object.entries(values)) {
                 const wrapper = document.createElement('label');
                 const input = document.createElement('input');
                 input.type = 'number';
-                const unit = settings[label][field].unit;
-                wrapper.append(label + (field === 'exposure_us' ? ' 曝光（µs） ' : ` 增益（${unit || 'dB'}） `), input);
+                const numeric = document.createElement('span');
+                numeric.className = 'numeric-control';
+                const unit = document.createElement('span');
+                unit.className = 'unit';
+                const exposure = field === 'exposure_us';
+                unit.textContent = exposure ? 'µs' : range.unit || 'dB';
+                numeric.append(input, unit);
+                wrapper.append(exposure ? '曝光' : '增益', numeric);
                 input.onchange = () => {
                     if (input.value !== '' && input.reportValidity()) control('settings', {label, field, value: input.valueAsNumber});
                 };
                 input.onkeydown = event => { if (event.key === 'Enter') input.blur(); };
-                cameraControls.append(wrapper);
+                camera.append(wrapper);
                 inputs.set(JSON.stringify([label, field]), input);
             }
+            if (camera.childElementCount) cameraControls.append(camera);
         }
     }
     for (const [key, input] of inputs) {
@@ -372,16 +498,22 @@ function renderDevices(devices) {
     const container = document.querySelector('#devices');
     container.replaceChildren();
     for (const [device, status] of entries) {
-        const row = document.createElement('p');
+        const row = document.createElement('div');
+        row.className = 'device';
+        const name = document.createElement('span');
+        name.className = 'device-name';
+        name.textContent = device;
+        const connection = document.createElement('span');
+        connection.className = 'device-state';
+        connection.dataset.state = status;
         const available = status === 'connected';
-        const label = ({connected: '已连接', connecting: '正在连接', failed: '连接或取帧失败', disconnected: '未连接'})[status];
-        row.textContent = device + ' · ' + label + ' ';
+        connection.textContent = ({connected: '已连接', connecting: '正在连接', failed: '连接或取帧失败', disconnected: '未连接'})[status];
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = available ? '断开相机' : '连接相机';
         button.disabled = settingLocked() || status === 'connecting';
         button.onclick = () => control(available ? 'disconnect' : 'connect', {device});
-        row.append(button);
+        row.append(name, connection, button);
         container.append(row);
     }
 }
@@ -403,13 +535,12 @@ async function refresh() {
             validationSplit.setAttribute('aria-pressed', String(!training));
             trainSplit.disabled = training || Boolean(splitTarget);
             validationSplit.disabled = !training || Boolean(splitTarget);
-            const current = splitTarget
-                ? `正在切换至${splitTarget === 'train' ? '标定组' : '验证组'}`
-                : `当前：${training ? '标定组' : '验证组'}`;
             const train = split.minimum_train_images ? `${split.train_images}/${split.minimum_train_images}` : split.train_images;
             const validation = split.minimum_validation_images
                 ? `${split.validation_images}/${split.minimum_validation_images}` : split.validation_images;
-            captureSplitStatus.textContent = `${current} · 标定 ${train} 张 · 验证 ${validation} 张`;
+            captureSplitStatus.textContent = splitTarget
+                ? `正在切换至${splitTarget === 'train' ? '标定组' : '验证组'}`
+                : `标定 ${train} 张 · 验证 ${validation} 张`;
         }
         const group = state.group;
         previousGroup.hidden = nextGroup.hidden = !group;
@@ -417,19 +548,21 @@ async function refresh() {
         previousGroup.disabled = !group?.can_previous;
         nextGroup.disabled = !group?.can_advance;
         pause.disabled = pausing;
-        nextGroup.textContent = group?.next_supplement ? '新开补拍组（N）' : '下一组（N）';
+        nextGroup.querySelector('span').textContent = group?.next_supplement ? '新开补拍组' : '下一组';
         video.hidden = !state.video_enabled;
         videoRecording = Boolean(state.video_recording);
+        video.classList.toggle('recording', videoRecording);
         const videoPending = Boolean(state.video_requested) !== videoRecording;
         video.textContent = videoPending ? (state.video_requested ? '正在开始录像…' : '正在保存录像…')
             : videoRecording ? '停止录像并保存 MP4' : '开始录像';
         video.disabled = videoPending || (!videoRecording && !state.can_save);
-        save.textContent = state.can_pause ? '保存一张（空格）' : '采集一组（空格）';
+        save.querySelector('span').textContent = state.can_pause ? '保存一张' : '采集一组';
         finish.textContent = group ? '结束采集并标定' : '结束采集';
         groupStatus.hidden = !state.group;
         const shot = state.marker_save_feedback;
         markerSaveFeedback.hidden = !state.can_pause || !shot;
         markerSaveFeedback.textContent = shot?.message || '';
+        markerSaveFeedback.dataset.saved = shot ? String(shot.saved) : '';
         markerRanges.hidden = !state.group || state.state !== 'connected';
         if (!markerRanges.hidden) {
             const ranges = state.marker_distances;
@@ -457,6 +590,8 @@ async function refresh() {
                 .filter(Boolean).join(' · ');
         }
         const connected = state.state === 'connected';
+        if (state.state === 'failed' && stateLabel.dataset.state !== 'failed') logPanel.open = true;
+        stateLabel.dataset.state = state.state;
         stateLabel.textContent = ({disconnected:'已断开', connecting:'正在连接', connected:'已连接', disconnecting:'正在断开', failed:'连接失败'})[state.state];
         connect.disabled = connected || state.state === 'connecting' || state.state === 'disconnecting';
         disconnect.disabled = !connected;

@@ -4,57 +4,123 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>相机标定工作台</title>
 <style>
-:root { color-scheme: dark; font: 15px system-ui, sans-serif; color: #e8edf4; background: #10151d; }
+:root {
+    color-scheme: dark;
+    --base: #0d1118;
+    --surface: #141b25;
+    --raised: #1b2431;
+    --border: #2a3645;
+    --text: #e7eef7;
+    --muted: #9cacc0;
+    --accent: #62d1c5;
+    --accent-surface: #17312f;
+    --danger: #f18e8e;
+    --radius: 9px;
+    --mono: "IBM Plex Mono", Consolas, monospace;
+    background: var(--base);
+    color: var(--text);
+    font: 14px/1.5 Inter, system-ui, "Microsoft YaHei UI", sans-serif;
+}
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; }
-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 28px; border-bottom: 1px solid #293544; background: #151d28; }
-h1, h2, h3, p { margin: 0; }
-h1 { font-size: 20px; } h2 { font-size: 24px; } h3 { font-size: 15px; }
-.muted { color: #a7b6c9; }
-.shell { display: grid; grid-template-columns: 214px minmax(0, 1fr); min-height: calc(100vh - 69px); }
-nav { display: flex; flex-direction: column; gap: 6px; padding: 20px 12px; border-right: 1px solid #293544; background: #151d28; }
-button { font: inherit; cursor: pointer; padding: 8px 12px; color: inherit; border: 1px solid #3a4a5c; border-radius: 7px; background: #202c3b; }
-button:disabled { opacity: .5; cursor: default; }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #78c7f5; outline-offset: 2px; }
-nav button { text-align: left; background: transparent; border-color: transparent; }
-nav button[aria-pressed="true"] { color: #a8dfff; background: #21374b; border-color: #355773; }
-nav button:disabled { color: #8c95a0; background: #20262e; border-color: transparent; opacity: .5; }
-main { display: grid; align-content: start; gap: 16px; padding: 24px; min-width: 0; }
-.card { background: #171f2a; border: 1px solid #293544; border-radius: 12px; padding: 18px; min-width: 0; }
-.intro { display: grid; gap: 8px; margin-bottom: 14px; }
-.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 12px; }
-label { display: grid; gap: 5px; font-size: 13px; color: #c3cfdf; }
-input, select { width: 100%; padding: 9px 11px; border: 1px solid #3a4a5c; border-radius: 7px; background: #101721; color: #e8edf4; font: inherit; }
-.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-.primary { background: #86d0ff; border-color: #86d0ff; color: #0a202f; font-weight: 650; }
-.status-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 14px; margin: 12px 0 0; }
-dd { margin: 0; overflow-wrap: anywhere; } dt { color: #a7b6c9; }
-iframe { width: 100%; height: 74vh; background: #15212c; border: 1px solid #293544; border-radius: 12px; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 58px; padding: 10px 22px; border-bottom: 1px solid var(--border); background: var(--surface); }
+h1, h2, h3, p, dl { margin: 0; }
+h1 { font-size: 16px; font-weight: 680; }
+h2 { font-size: 24px; line-height: 1.2; font-weight: 680; letter-spacing: -.02em; }
+h3 { font-size: 13px; font-weight: 650; }
+.muted { color: var(--muted); }
+.header-tools { display: flex; align-items: center; gap: 12px; }
+.host { display: inline-flex; align-items: center; gap: 8px; padding: 3px 12px 3px 0; border-inline-end: 1px solid var(--border); white-space: nowrap; font-size: 12px; }
+.host strong { color: var(--text); font: 12px var(--mono); }
+.shell { display: grid; grid-template-columns: 176px minmax(0, 1fr); min-height: calc(100vh - 58px); }
+nav { display: grid; align-content: start; gap: 18px; padding: 16px 12px; border-inline-end: 1px solid var(--border); background: var(--surface); }
+.nav-group { display: grid; gap: 3px; }
+.nav-group + .nav-group { border-top: 1px solid var(--border); padding-top: 14px; }
+.nav-group h3 { color: var(--muted); font-size: 12px; margin: 0 9px 4px; }
+button { min-height: 34px; padding: 5px 11px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--raised); color: inherit; font: inherit; cursor: pointer; }
+button:not(:disabled):hover { border-color: #526476; background: #263446; }
+button:disabled { opacity: .48; cursor: default; }
+:is(button, input, select, pre):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+nav button { position: relative; text-align: left; white-space: nowrap; background: transparent; border-color: transparent; }
+nav button[aria-pressed="true"] { color: var(--accent); background: var(--accent-surface); border-color: #28504a; }
+nav button[aria-pressed="true"]::before { content: ""; position: absolute; inset: 8px auto 8px 0; width: 3px; border-radius: 4px; background: var(--accent); }
+#exitStudio { background: transparent; color: var(--muted); white-space: nowrap; }
+#exitStudio:not(:disabled):hover { color: var(--danger); border-color: #704a51; background: #2b202a; }
+main { display: grid; align-content: start; gap: 12px; padding: 18px 22px; min-width: 0; }
+.card { min-width: 0; padding: 13px 15px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.task-config { padding: 0; overflow: hidden; }
+.intro { display: grid; gap: 6px; padding: 17px 17px 14px; }
+.intro p { font-size: 13px; }
+.field-section { display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: start; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--border); }
+.field-section h3 { padding-block: 7px; color: var(--muted); }
+.field-set { display: flex; flex-wrap: wrap; gap: 8px 14px; min-width: 0; padding-inline-start: 12px; border-inline-start: 1px solid var(--border); }
+.field { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 8px; flex: 1 1 410px; min-width: 0; }
+.field.select-field { flex-basis: 235px; }
+.field > span { white-space: nowrap; font-size: 13px; }
+input, select { width: 100%; min-width: 0; min-height: 34px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--base); color: var(--text); font: inherit; }
+input { font: 12px var(--mono); }
+input::placeholder { color: #7f90a6; }
+input:disabled, select:disabled { opacity: .58; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px 12px; padding: 11px 16px; border-top: 1px solid var(--border); background: #111821; }
+.action-group { display: flex; flex-wrap: wrap; gap: 7px; }
+.action-group + .action-group { padding-inline-start: 12px; border-inline-start: 1px solid var(--border); }
+.primary { background: var(--accent); border-color: var(--accent); color: #0a2522; font-weight: 680; }
+.primary:not(:disabled):hover { background: #91e3da; border-color: #91e3da; }
+.status-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.status-row h3 { padding-inline-end: 12px; border-inline-end: 1px solid var(--border); }
+#status { flex: 1 1 260px; overflow-wrap: anywhere; font-size: 13px; }
+.task-state[data-tone="running"] #status, .task-state[data-tone="success"] #status { color: var(--accent); }
+.task-state[data-tone="warning"] #status { color: #eab976; }
+.task-state[data-tone="error"] #status { color: var(--danger); }
+#paths { display: flex; flex-wrap: wrap; gap: 7px 14px; padding-top: 8px; margin-top: 8px; border-top: 1px solid var(--border); }
+.path-item { display: flex; flex: 1 1 360px; align-items: baseline; gap: 8px; min-width: 0; font-size: 12px; }
+dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); }
+dt { color: var(--muted); white-space: nowrap; }
+iframe { width: 100%; height: max(560px, calc(100dvh - 154px)); background: var(--base); border: 1px solid var(--border); border-radius: 12px; }
 main:has(#workspace:not([hidden])) :is(.task-config, .task-log) { display: none; }
-pre { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #101721; padding: 12px; margin: 10px 0 0; border-radius: 8px; }
-@media (max-width: 700px) {
+.task-log { padding: 0; }
+.task-log h3 { padding: 9px 15px; border-bottom: 1px solid var(--border); }
+pre { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #101721; padding: 11px 15px; margin: 0; border-radius: 0 0 12px 12px; font: 12px/1.65 var(--mono); }
+@media (max-width: 820px) {
     .shell { grid-template-columns: 1fr; }
-    nav { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid #293544; }
-    header, main { padding: 15px; }
+    nav { display: flex; flex-wrap: wrap; gap: 10px; padding: 9px 12px; border-inline-end: 0; border-bottom: 1px solid var(--border); }
+    .nav-group { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+    .nav-group + .nav-group { border-top: 0; padding-top: 0; }
+    .nav-group h3 { margin: 0 4px 0 0; }
+    header, main { padding-inline: 12px; }
+}
+@media (max-width: 470px) {
+    header { flex-wrap: wrap; gap: 6px 12px; }
+    .field-section { grid-template-columns: minmax(0, 1fr); gap: 5px; padding-inline: 12px; }
+    .field-section h3 { padding: 0; }
+    .field-set { padding-inline-start: 0; border: 0; }
+    .action-group + .action-group { border: 0; padding-inline-start: 0; }
 }
 </style>
 <header>
     <h1>相机标定工作台</h1>
-    <span class="muted">执行主机 <strong id="target">—</strong></span>
-    <button id="exitStudio" type="button">退出工作台</button>
+    <div class="header-tools">
+        <span class="host muted">执行主机 <strong id="target">—</strong></span>
+        <button id="exitStudio" type="button">退出工作台</button>
+    </div>
 </header>
 <div class="shell">
     <nav aria-label="工作台功能">
-        <button data-mode="galaxy">Galaxy 灰度</button>
-        <button data-mode="vcamera">Vcamera RGB</button>
-        <button data-mode="intrinsics">普通内参</button>
-        <button data-mode="stereo">双目外参</button>
-        <button data-mode="marker">Marker 几何标定</button>
-        <button data-mode="pivot">竖轴定位</button>
-        <button data-mode="imu">IMU 预览</button>
-        <button data-mode="imu_calibration">IMU 标定</button>
+        <div class="nav-group" role="group" aria-labelledby="previewNav">
+            <h3 id="previewNav">预览</h3>
+            <button data-mode="galaxy">Galaxy 灰度</button>
+            <button data-mode="vcamera">Vcamera RGB</button>
+            <button data-mode="imu">IMU 预览</button>
+        </div>
+        <div class="nav-group" role="group" aria-labelledby="calibrationNav">
+            <h3 id="calibrationNav">标定</h3>
+            <button data-mode="intrinsics">普通内参</button>
+            <button data-mode="stereo">双目外参</button>
+            <button data-mode="marker">Marker 几何标定</button>
+            <button data-mode="pivot">竖轴定位</button>
+            <button data-mode="imu_calibration">IMU 标定</button>
+        </div>
     </nav>
     <main>
         <section class="card task-config" aria-labelledby="modeTitle">
@@ -65,15 +131,15 @@ pre { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: a
             <div class="fields" id="fields"></div>
             <div class="actions" id="actions"></div>
         </section>
-        <section class="card" aria-labelledby="taskTitle">
+        <section id="taskState" class="card task-state" aria-labelledby="taskTitle">
             <div class="status-row">
                 <h3 id="taskTitle">当前任务</h3>
+                <p id="status" class="muted" role="status">等待开始任务。</p>
                 <button id="stop" hidden>关闭 IMU 预览</button>
             </div>
-            <p id="status" class="muted" role="status">等待开始任务。</p>
             <dl id="paths" hidden>
-                <dt>采集会话</dt><dd id="sessionPath">—</dd>
-                <dt>结果路径</dt><dd id="resultPath">—</dd>
+                <div id="sessionLocation" class="path-item"><dt>采集会话</dt><dd id="sessionPath">—</dd></div>
+                <div id="resultLocation" class="path-item"><dt>结果路径</dt><dd id="resultPath">—</dd></div>
             </dl>
         </section>
         <iframe id="workspace" title="当前采集或预览" hidden></iframe>
@@ -111,6 +177,18 @@ const inputs = {
     pivot_imu_mount: ['IMU 安装标定报告（执行主机，留空使用纯视觉）', 'data/…/IMU_rotation.json'],
     tracking_imu_mount: ['IMU 辅助末端 · 安装报告（执行主机，留空关闭）', 'data/…/IMU_rotation.json'],
     tracking_imu_mode: ['IMU 姿态来源', '']
+};
+const fieldSections = [
+    ['采集选项', ['camera', 'marker_dictionary', 'imu_source', 'imu_port', 'tracking_imu_mode']],
+    ['输入文件', ['preset', 'geometry', 'intrinsics', 'camera_intrinsics', 'pivot_imu_mount', 'tracking_imu_mount']],
+    ['会话与输出', ['session', 'calibration_dir', 'factory_output', 'frame']]
+];
+const shortLabels = {
+    preset: '任务配置', geometry: '靶标几何', intrinsics: '相机内参',
+    camera_intrinsics: '执行主机内参', pivot_imu_mount: 'IMU 安装报告',
+    tracking_imu_mount: '末端辅助报告', imu_port: 'IMU 串口',
+    session: '采集会话', calibration_dir: '标定结果目录',
+    factory_output: '出厂内参保存路径', frame: '测试帧保存路径'
 };
 const sensorActions = [
     ['run', '采集并标定'], ['capture', '只采集原图'],
@@ -203,11 +281,12 @@ function renderPanel() {
     byId('modeHelp').textContent = factoryMode ? 'Vcamera 使用 SDK 出厂内参。可打开 RGB 预览，或导出当前采集模式的内参 YAML。'
         : selectedCamera === 'vcamera' && (cameraOverride || useFactoryImu) ? mode.help + ' Vcamera 内参由 SDK 自动读取。' : mode.help;
     byId('modeHelp').textContent += resumeHint;
-    byId('fields').replaceChildren(...visibleFields.map(key => {
+    function renderField(key) {
         const [title, hint] = inputs[key];
         const label = document.createElement('label');
         const isSelect = ['camera', 'imu_source', 'marker_dictionary', 'tracking_imu_mode'].includes(key);
         const field = document.createElement(isSelect ? 'select' : 'input');
+        label.className = isSelect ? 'field select-field' : 'field';
         const previewTracking = ['galaxy', 'vcamera'].includes(selected);
         const trackingTitle = key === 'geometry' ? 'Marker 几何或末端 YAML（执行主机，可选）'
             : key === 'intrinsics' ? '追踪用相机内参 YAML（执行主机）' : title;
@@ -216,7 +295,11 @@ function renderPanel() {
             ? '已标定的 Marker 几何 YAML（执行主机）'
             : imuPage && ['geometry', 'intrinsics'].includes(key)
                 ? title.replace('本机', '') : previewTracking ? trackingTitle : title;
-        label.append(fieldTitle, field);
+        const name = document.createElement('span');
+        name.textContent = shortLabels[key] || fieldTitle;
+        label.title = fieldTitle;
+        field.setAttribute('aria-label', fieldTitle);
+        label.append(name, field);
         if (key === 'camera') {
             const defaultName = ['marker', 'pivot'].includes(selected) ? '使用任务配置' : 'Galaxy 灰度';
             field.add(new Option(defaultName, ''));
@@ -241,8 +324,10 @@ function renderPanel() {
             field.placeholder = hint;
         }
         field.value = values[selected][key] || '';
+        if (!isSelect && field.value) field.title = field.value;
         field.addEventListener('input', () => {
             values[selected][key] = field.value;
+            if (!isSelect) field.title = field.value || fieldTitle;
             if (captureModes.includes(selected) && key === 'session') captureSessionEdited[selected] = true;
             if (key === 'imu_source' || key === 'marker_dictionary') {
                 renderPanel();
@@ -259,8 +344,26 @@ function renderPanel() {
             updateControls();
         });
         return label;
-    }));
-    byId('actions').replaceChildren(...actions.map(([command, title, ...required], index) => {
+    }
+    const sections = fieldSections.flatMap(([title, keys]) => {
+        const visible = keys.filter(key => visibleFields.includes(key));
+        if (!visible.length) return [];
+        const section = document.createElement('div');
+        section.className = 'field-section';
+        const heading = document.createElement('h3');
+        heading.textContent = title;
+        const fields = document.createElement('div');
+        fields.className = 'field-set';
+        fields.append(...visible.map(renderField));
+        section.append(heading, fields);
+        return [section];
+    });
+    byId('fields').replaceChildren(...sections);
+
+    const captureActions = document.createElement('div');
+    const otherActions = document.createElement('div');
+    captureActions.className = otherActions.className = 'action-group';
+    actions.forEach(([command, title, ...required], index) => {
         const button = document.createElement('button');
         button.textContent = title;
         button.classList.toggle('primary', index === 0);
@@ -296,8 +399,10 @@ function renderPanel() {
             }
             action('/start/' + selected, payload);
         };
-        return button;
-    }));
+        const group = ['run', 'capture', 'preview'].includes(command) ? captureActions : otherActions;
+        group.append(button);
+    });
+    byId('actions').replaceChildren(...[captureActions, otherActions].filter(group => group.childElementCount));
     updateControls();
 }
 
@@ -431,7 +536,12 @@ async function refresh() {
             : state.phase === 'switched' ? '已结束上一项任务，可启动所选页签。'
             : state.exit_code === null ? '等待开始任务。'
             : captureError || name + (state.exit_code === 0 ? '已完成。' : '未完成，请查看任务日志。'));
+        byId('taskState').dataset.tone = actionError ? 'error' : state.running ? 'running'
+            : ['needs_supplement', 'paused'].includes(state.phase) ? 'warning'
+            : state.exit_code === 0 ? 'success' : state.exit_code ? 'error' : 'idle';
         byId('paths').hidden = !state.session && !state.result;
+        byId('sessionLocation').hidden = !state.session;
+        byId('resultLocation').hidden = !state.result;
         byId('sessionPath').textContent = state.session || '—';
         byId('resultPath').textContent = state.result || '—';
         const log = byId('logs');

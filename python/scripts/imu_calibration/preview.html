@@ -2,56 +2,204 @@
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Marker 几何与 IMU 姿态实时对比</title>
 <style>
-body{background:#111b25;color:#e2edf4;font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif;margin:20px}h1{font-size:24px}img{max-width:100%;max-height:72vh;object-fit:contain;background:#080e15}main{display:grid;grid-template-columns:minmax(500px,1.4fr) minmax(380px,1fr);gap:18px}pre{white-space:pre-wrap;font-size:13px;color:#9ed1d7}button,select{padding:8px 12px;margin:4px}small{color:#a4bcc9}.panel{background:#192735;padding:14px;border-radius:10px;margin-bottom:16px}.warn{color:#ffd58b}canvas{width:100%;max-width:440px;background:#101923;border-radius:8px}@media(max-width:950px){main{display:block}}
-.cameraView{position:relative;display:inline-block;max-width:100%}.cameraView img{display:block}.cameraView canvas{position:absolute;left:0;top:0;max-width:none;border-radius:0;background:transparent;pointer-events:none}
-body{margin:10px;font-size:14px}h1{font-size:18px;margin:0 0 6px}p{margin:5px 0}button,select{padding:4px 7px;margin:2px}.panel{padding:8px;margin-bottom:6px;min-width:0}
-main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-@media(max-width:700px){main{grid-template-columns:minmax(0,1fr)}}
-.camera-options,.imu-options{grid-column:1/-1}
-main>section.panel:not(.camera-options):not(.imu-options){text-align:center}
-.imu-options canvas{max-width:260px}
-.imu-options a{color:#99dcf0;margin:0 6px}
-input[type=number]{width:7em}
+:root {
+    color-scheme: dark;
+    --base: #0d1118;
+    --surface: #141b25;
+    --raised: #1b2431;
+    --line: #2a3645;
+    --text: #e7eef7;
+    --muted: #9cacc0;
+    --accent: #62d1c5;
+    --danger: #f18e8e;
+    --warning: #f0c985;
+    --radius: 9px;
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+    margin: 0;
+    padding: 12px;
+    background: var(--base);
+    color: var(--text);
+    font: 14px/1.5 "Instrument Sans", system-ui, "Microsoft YaHei", sans-serif;
+}
+h1, h2, p { margin: 0; }
+h1 { font-size: 19px; letter-spacing: -.02em; }
+h2 { font-size: 14px; font-weight: 650; }
+small, .muted { color: var(--muted); font-size: 12px; }
+.warn { color: var(--warning); }
+.workspace-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 14px; margin: 0 0 10px; }
+main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.panel { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.camera-options, .imu-options { grid-column: 1 / -1; }
+.toolbar, .tool-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.toolbar { gap: 8px 0; }
+.toolbar > .tool-group { min-width: 0; padding-inline: 10px; border-inline-start: 1px solid var(--line); }
+.toolbar > .tool-group:first-child { padding-inline-start: 0; border-inline-start: 0; }
+.toolbar > .tool-group:last-child { padding-inline-end: 0; }
+.camera-log { margin-inline-start: auto; position: relative; }
+button, select, input, .action-link, .log-toggle {
+    min-height: 32px;
+    padding: 4px 9px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--raised);
+    color: var(--text);
+    font: inherit;
+    font-size: 12px;
+}
+button, .action-link, .log-toggle, summary { cursor: pointer; }
+button, select, .action-link, .log-toggle { white-space: nowrap; }
+button, .action-link, .log-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+button:enabled:hover, .action-link:hover, .log-toggle:hover { border-color: var(--muted); background: #243141; }
+:is(button, input, select, a, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:disabled, input:disabled, select:disabled { opacity: .5; cursor: default; }
+button.primary { color: #092522; background: var(--accent); border-color: var(--accent); font-weight: 650; }
+button.primary:enabled:hover { color: #092522; background: #8ce1d8; border-color: #8ce1d8; }
+button.danger { color: var(--danger); }
+.action-link { text-decoration: none; }
+.log-toggle { list-style: none; }
+.log-toggle::-webkit-details-marker { display: none; }
+.log-toggle::after { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1px 1px 0; transform: translateY(-1px) rotate(45deg); }
+.camera-log[open] .log-toggle::after { transform: translateY(1px) rotate(225deg); }
+.log-popover {
+    position: absolute;
+    z-index: 2;
+    inset-block-start: calc(100% + 7px);
+    inset-inline-end: 0;
+    width: min(530px, calc(100vw - 50px));
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--base);
+    box-shadow: 0 12px 28px #0008;
+}
+pre { margin: 0; padding: 10px; max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.numeric { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+input[type=number] { width: 76px; font-variant-numeric: tabular-nums; }
+.state { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.state[data-state=tracking], .state[data-state=searching_markers] { color: var(--accent); }
+.state[data-state=opening_camera], .state[data-state=pausing] { color: var(--warning); }
+.state[data-state=camera_unavailable] { color: var(--danger); }
+.feedback:empty, #mountReportPath:empty { display: none; }
+.feedback { padding-top: 6px; font-size: 12px; }
+.segment { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--base); }
+.segment button { min-height: 26px; padding-block: 2px; border-color: transparent; background: transparent; color: var(--muted); }
+.segment button[aria-pressed=true] { border-color: #385c5e; background: #223c3f; color: #acf1e9; font-weight: 650; opacity: 1; }
+.segment button[aria-pressed=false]:enabled:hover { background: var(--raised); color: var(--text); }
+kbd { padding: 0 4px; border: 1px solid currentColor; border-radius: 4px; font: inherit; font-size: 10px; opacity: .76; }
+.mount-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 8px; }
+.mount-diagnostics { margin-top: 4px; overflow-wrap: anywhere; }
+.media-panel { text-align: center; display: flex; flex-direction: column; gap: 7px; align-items: center; }
+.media-panel h2 { align-self: start; }
+.media-panel p { margin: 0; }
+#imuText, #roiQuality, #rate { font-variant-numeric: tabular-nums; }
+#imuText { text-align: start; max-width: 100%; overflow-wrap: anywhere; }
+img { max-width: 100%; max-height: 72vh; object-fit: contain; background: #080e15; }
+canvas { width: 100%; max-width: 380px; border-radius: 7px; background: #080e15; }
+.cameraView { position: relative; display: inline-block; max-width: 100%; }
+.cameraView img { display: block; }
+.cameraView canvas { position: absolute; left: 0; top: 0; max-width: none; border-radius: 0; background: transparent; pointer-events: none; }
+.details-panel > summary { font-size: 13px; font-weight: 650; }
+.details-panel[open] > summary { margin-bottom: 8px; }
+.telemetry { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; }
+@media (max-width: 700px) {
+    main { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 550px) {
+    body { padding: 8px; }
+    .panel { padding-inline: 8px; }
+    .toolbar { gap: 6px 8px; }
+    .toolbar > .tool-group { border: 0; padding: 0; }
+}
 </style>
-<h1>导航棒几何与 IMU 姿态实时对比</h1>
-<p>视觉实线和 IMU 虚线均从几何 YAML 的参考原点出发。X 红、Y 绿、Z 蓝。</p>
+<header class="workspace-heading">
+<h1>导航棒与 IMU 姿态</h1>
+<small>实线为视觉，虚线为 IMU。X 红、Y 绿、Z 蓝。</small>
+</header>
 <main>
-<section class="panel camera-options">
-<p><button id="connectCamera" onclick="cameraCommand('/start')">连接相机</button><button id="disconnectCamera" onclick="cameraCommand('/stop')" disabled>断开相机</button> <span id="cameraState"></span></p>
-<p id="cameraCommandStatus" role="status"></p>
-<p id="previewConnectionStatus" class="warn" role="status" hidden></p>
-<p><label>曝光（µs） <input type="number" id="exposure_us" step="any" disabled onchange="setCamera(this)" onkeydown="applyOnEnter(event)"></label>
-<label><span id="gainLabel">增益</span> <input type="number" id="gain" step="any" disabled onchange="setCamera(this)" onkeydown="applyOnEnter(event)"></label>
-<span id="settingStatus" role="status"></span></p>
-<small>输入数值后按 Enter 或移出输入框应用。</small><details><summary>相机日志</summary>
-<pre id="cameraLog" tabindex="0" style="max-height:10rem;overflow:auto;background:#101923;padding:8px">等待连接相机…</pre></details></section>
-<section class="panel"><h3>IMU 三维姿态</h3><canvas id="attitude" width="440" height="280"></canvas>
-<p id="imuText" role="status"></p></section>
-<section class="panel"><h3>靶标 ROI 与角点</h3>
-<div class="cameraView"><img id="zoomImage" src="/zoom" alt="靶标 ROI 放大"><canvas id="zoomImu"></canvas></div>
-<p id="roiQuality"></p><p id="driftStatus">等待有效的视觉和 IMU 数据…</p></section>
-<details class="panel camera-options"><summary>全景相机画面</summary>
-<div class="cameraView"><img id="cameraImage" alt="实时相机全景"><canvas id="cameraImu"></canvas></div></details>
+<section class="panel camera-options" aria-label="相机控制">
+    <div class="toolbar">
+        <div class="tool-group" role="group" aria-label="相机连接">
+            <button class="primary" id="connectCamera" onclick="cameraCommand('/start')">连接相机</button>
+            <button id="disconnectCamera" onclick="cameraCommand('/stop')" disabled>断开</button>
+            <span class="state" id="cameraState" role="status">未连接</span>
+        </div>
+        <div class="tool-group" role="group" aria-label="曝光与增益">
+            <label class="numeric">曝光（µs） <input type="number" id="exposure_us" step="any" disabled onchange="setCamera(this)" onkeydown="applyOnEnter(event)" title="按 Enter 或移出输入框应用"></label>
+            <label class="numeric"><span id="gainLabel">增益</span> <input type="number" id="gain" step="any" disabled onchange="setCamera(this)" onkeydown="applyOnEnter(event)" title="按 Enter 或移出输入框应用"></label>
+        </div>
+        <details class="camera-log">
+            <summary class="log-toggle">相机日志</summary>
+            <div class="log-popover"><pre id="cameraLog" tabindex="0">等待连接相机…</pre></div>
+        </details>
+    </div>
+    <p class="feedback" id="cameraCommandStatus" role="status"></p>
+    <p id="previewConnectionStatus" class="feedback warn" role="status" hidden></p>
+    <p class="feedback" id="settingStatus" role="status"></p>
+</section>
 <section id="mountPanel" class="panel imu-options" aria-labelledby="mountTitle">
-<h3 id="mountTitle">IMU 安装旋转标定</h3>
-<p>保持相机固定。绕不同轴倾斜、滚转靶标，画面中保留至少两个非共面码，停稳约 1 秒后采样。</p>
-<p><button id="mountPrevious" onclick="mountCommand('previous')" aria-pressed="true" disabled>标定组（T）</button>
-<button id="mountNext" onclick="mountCommand('next')" aria-pressed="false">验证组（V）</button>
-<button id="mountSample" onclick="mountCommand('sample',{split:mountPhase})" disabled>采集标定姿态（空格）</button>
-<button id="mountSolve" onclick="mountCommand('solve')" disabled>求解并验证</button>
-<button id="mountFinish" onclick="mountCommand('finish')">保存数据并退出标定</button>
-<button id="mountReset" onclick="mountCommand('reset')" disabled>清空采样</button>
-<a href="/imu/mount/report" download>下载标定报告</a></p>
-<p id="mountStatus" role="status"></p><p id="mountMessage" role="status"></p>
-<small id="mountTip"></small><p><small id="mountReportPath"></small></p></section>
-<details class="panel imu-options"><summary>IMU 坐标设置</summary>
-<p><select id="source" onchange="command('/imu/reset',{source:this.value})"><option value="icm42670">ICM42670 EKF</option><option value="jy931">JY931</option><option value="rion_imu406" hidden disabled>瑞芬 IMU406</option></select>
-<button id="imuTilt" onclick="command('/imu/align',{mode:'tilt'})" hidden>使用 IMU 倾斜与视觉航向</button>
-<button id="imuAlign" onclick="command('/imu/align',{mode:'full'})">对齐 IMU 与视觉</button><button onclick="command('/imu/reset')">恢复原始姿态</button></p>
-<p id="rate">测量实际姿态更新频率…</p><p class="warn" id="mode">等待 IMU 数据</p>
-<small>瑞芬 IMU406 倾斜模式使用停稳时的三轴加速度和视觉航向。完整姿态模式需要停稳 5 秒，再用同期视觉建立开机参考。两路数据按主机时间配对。</small>
-<p>绿：检测角点；红：几何投影；黄：残差。至少三个码时轮流留出一个完整码验证。</p>
-<p id="message" role="status"></p></details></main>
+    <header class="mount-heading">
+        <h2 id="mountTitle">IMU 安装旋转标定</h2>
+        <small>固定相机，拍摄不同倾斜和滚转姿态。画面保留两个非共面码，停稳约 1 秒后采样。</small>
+    </header>
+    <div class="toolbar">
+        <div class="tool-group">
+            <div class="segment" role="group" aria-label="姿态用途">
+                <button id="mountPrevious" onclick="mountCommand('previous')" aria-keyshortcuts="T" aria-pressed="true" disabled>标定组 <kbd aria-hidden="true">T</kbd></button>
+                <button id="mountNext" onclick="mountCommand('next')" aria-keyshortcuts="V" aria-pressed="false">验证组 <kbd aria-hidden="true">V</kbd></button>
+            </div>
+        </div>
+        <div class="tool-group" role="group" aria-label="姿态采样与求解">
+            <button class="primary" id="mountSample" onclick="mountCommand('sample',{split:mountPhase})" aria-keyshortcuts="Space" disabled><span id="mountSampleLabel">采集标定姿态</span> <kbd aria-hidden="true">空格</kbd></button>
+            <button id="mountSolve" onclick="mountCommand('solve')" disabled>求解并验证</button>
+        </div>
+        <div class="tool-group" role="group" aria-label="标定会话">
+            <button id="mountFinish" onclick="mountCommand('finish')">保存并退出</button>
+            <a class="action-link" href="/imu/mount/report" download>下载标定报告</a>
+        </div>
+        <div class="tool-group">
+            <button class="danger" id="mountReset" onclick="mountCommand('reset')" disabled>清空采样</button>
+        </div>
+    </div>
+    <div class="mount-diagnostics">
+        <p class="feedback" id="mountStatus" role="status"></p>
+        <p class="feedback" id="mountMessage" role="status"></p>
+        <small id="mountTip"></small>
+        <p><small id="mountReportPath"></small></p>
+    </div>
+</section>
+<section class="panel media-panel" aria-labelledby="attitudeTitle">
+    <h2 id="attitudeTitle">IMU 三维姿态</h2>
+    <canvas id="attitude" width="440" height="280"></canvas>
+    <p id="imuText" role="status"></p>
+</section>
+<section class="panel media-panel" aria-labelledby="roiTitle">
+    <h2 id="roiTitle">靶标 ROI 与角点</h2>
+    <div class="cameraView"><img id="zoomImage" src="/zoom" alt="靶标 ROI 放大"><canvas id="zoomImu"></canvas></div>
+    <p id="roiQuality"></p><p class="muted" id="driftStatus">等待有效的视觉和 IMU 数据…</p>
+</section>
+<details class="panel camera-options details-panel"><summary>全景相机画面</summary>
+    <div class="cameraView"><img id="cameraImage" alt="实时相机全景"><canvas id="cameraImu"></canvas></div>
+</details>
+<details class="panel imu-options details-panel"><summary>IMU 坐标设置</summary>
+    <div class="toolbar">
+        <div class="tool-group">
+            <label class="numeric">数据源 <select id="source" onchange="command('/imu/reset',{source:this.value})"><option value="icm42670">ICM42670 EKF</option><option value="jy931">JY931</option><option value="rion_imu406" hidden disabled>瑞芬 IMU406</option></select></label>
+        </div>
+        <div class="tool-group" role="group" aria-label="IMU 姿态对齐">
+            <button id="imuTilt" onclick="command('/imu/align',{mode:'tilt'})" hidden>使用 IMU 倾斜与视觉航向</button>
+            <button id="imuAlign" onclick="command('/imu/align',{mode:'full'})">对齐 IMU 与视觉</button>
+            <button onclick="command('/imu/reset')">恢复原始姿态</button>
+        </div>
+    </div>
+    <div class="telemetry muted"><p id="rate">测量实际姿态更新频率…</p><p class="warn" id="mode">等待 IMU 数据</p></div>
+    <small>瑞芬 IMU406 倾斜模式使用停稳时的三轴加速度和视觉航向。完整姿态模式需要停稳 5 秒，再用同期视觉建立开机参考。两路数据按主机时间配对。</small>
+    <p class="muted">绿为检测角点，红为几何投影，黄为残差。</p>
+    <p class="feedback" id="message" role="status"></p>
+</details>
+</main>
 <script src="/image_zoom.js"></script>
 <script>
 if (typeof mountImageZoom === 'function') {
@@ -202,8 +350,8 @@ function showMount(s) {
     mountCanSolve = s.training >= s.min_training && s.validation >= s.min_validation;
     mountHasSamples = Boolean(s.training || s.validation);
     const group = mountPhase === 'train' ? '标定' : '验证';
-    document.getElementById('mountSample').textContent = `采集${group}姿态（空格）`;
-    const count = `${s.resumed ? '已载入旧样本 · ' : ''}当前：${group}组 · 标定 ${s.training}/${s.min_training} · 独立验证 ${s.validation}/${s.min_validation}`;
+    document.getElementById('mountSampleLabel').textContent = `采集${group}姿态`;
+    const count = `${s.resumed ? '已载入旧样本 · ' : ''}标定 ${s.training}/${s.min_training} · 独立验证 ${s.validation}/${s.min_validation}`;
     const checks = s.result;
     document.getElementById('mountReportPath').textContent = s.report_path
         ? `报告路径（执行主机） ${s.report_path}` : '';
@@ -347,7 +495,9 @@ setInterval(async () => {
             : '未检测到靶标码。';
         if (s.imu_mount && !mountBusy) showMount(s.imu_mount);
         showCameraLog(s.camera_logs || []);
-        document.getElementById('cameraState').textContent = cameraStates[s.state] || s.state;
+        const cameraState = document.getElementById('cameraState');
+        cameraState.textContent = cameraStates[s.state] || s.state;
+        cameraState.dataset.state = s.state;
         if (!cameraCommandPending) {
             acquisitionRequested = s.acquisition_requested;
             updateCameraControls();
