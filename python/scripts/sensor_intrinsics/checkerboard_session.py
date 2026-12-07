@@ -74,7 +74,6 @@ def _capture_session(config, session_path, view):
     failed = []
     tracking = config.get('live_tracking')
     ekf = getattr(tracking, 'ekf', None)
-    denoiser = getattr(tracking, 'denoiser', None)
     view.tip_roi_enabled = getattr(tracking, 'tip', None) is not None
     tracking_error = None
     arrivals = deque()
@@ -188,7 +187,6 @@ def _capture_session(config, session_path, view):
                         'acquisition_fps': acquisition_fps, 'tracking_ms': tracking_ms,
                         'processing_ms': (time.monotonic() - received) * 1000,
                         'imu_hz': ekf.imu_hz if ekf is not None else None,
-                        'denoise_device': denoiser.device if denoiser is not None else None,
                     }
                 else:
                     gray = prepare_gray8(image)

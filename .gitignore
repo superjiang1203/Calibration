@@ -9,7 +9,6 @@
 !/thirdparty/README.md
 !/thirdparty/SHA256SUMS
 !/thirdparty/licenses/
-!/thirdparty/ffdnet/
 !/thirdparty/wheels/
 /thirdparty/wheels/*
 !/thirdparty/wheels/*.whl

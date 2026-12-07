@@ -641,7 +641,6 @@ async function refresh() {
                 '取帧后至预览就绪 ' + metric(timing.processing_ms, 'ms'),
             ];
             if (timing.imu_hz != null) readings.push('IMU 采样 ' + metric(timing.imu_hz, 'Hz'));
-            if (timing.denoise_device) readings.push('FFDNet ' + timing.denoise_device);
             previewTiming.textContent = readings.join(' · ');
         }
         if (settingLocked()) disableCameraActions();

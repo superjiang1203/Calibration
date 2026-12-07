@@ -1,4 +1,4 @@
-"""Visual tracking matched to neuro_navi's MarkedObjectMarkerModel defaults."""
+"""Track marker poses with a predicted ROI and global reacquisition."""
 
 import time
 
@@ -7,7 +7,7 @@ import numpy as np
 
 
 class NavigationTracking:
-    def __init__(self, dictionary, points, preprocess):
+    def __init__(self, dictionary, points):
         parameters = cv2.aruco.DetectorParameters()
         parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
         parameters.cornerRefinementWinSize = 2
@@ -20,7 +20,6 @@ class NavigationTracking:
         self.detector = cv2.aruco.ArucoDetector(
             cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary)), parameters)
         self.points = points
-        self.preprocess = preprocess
         self.reset()
 
     def reset(self):
@@ -49,7 +48,6 @@ class NavigationTracking:
             (x, y), (right, bottom) = roi
             crop = image[y:bottom, x:right]
             corners, ids, _ = self.detector.detectMarkers(crop)
-            corners, ids = self._redetect(crop, corners, 80)
             if ids is None:
                 self.misses += 1
                 if self.misses < 6:
@@ -61,13 +59,9 @@ class NavigationTracking:
         if ids is None:
             scale = min(1.0, 2048 / max(image_size))
             search = cv2.resize(image, None, fx=scale, fy=scale) if scale < 1 else image
+            corners, ids, _ = self.detector.detectMarkers(search)
             if scale < 1:
-                corners, ids, _ = self.detector.detectMarkers(search)
                 corners = [corner * np.float32(1 / scale) for corner in corners]
-                if corners:
-                    corners, ids = self._redetect(image, corners, 120)
-            else:
-                corners, ids, _ = self.detector.detectMarkers(self.preprocess(image))
         measured = [(int(mid), corner.reshape(4, 2).astype(np.float64))
                     for mid, corner in zip(ids.ravel(), corners) if mid in self.points] if ids is not None else []
         now = time.monotonic()
@@ -86,17 +80,6 @@ class NavigationTracking:
                 self.misses = 0
         self.timestamp = now
         return measured
-
-    def _redetect(self, image, proposed, context):
-        if proposed:
-            x, y, w, h = cv2.boundingRect(np.concatenate(proposed).reshape(-1, 2))
-            left, top = max(0, x - context), max(0, y - context)
-            crop = image[top:y + h + context, left:x + w + context]
-        else:
-            left = top = 0
-            crop = image
-        corners, ids, _ = self.detector.detectMarkers(self.preprocess(crop))
-        return [corner + np.array([left, top], np.float32) for corner in corners], ids
 
     def solve(self, measured, k, d, previous=None):
         if not measured:

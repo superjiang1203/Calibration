@@ -13,7 +13,6 @@ from ..sensor_intrinsics.detection import prepare_gray8
 from .navigation_tracking import NavigationTracking
 from .pose_ekf import PoseEKF
 from .tip_roi import make_tip_roi
-from .tracking_denoise import TrackingDenoiser
 
 
 DIRECT_DICTIONARIES = ("DICT_APRILTAG_36h11", "DICT_ARUCO_ORIGINAL") + tuple(
@@ -43,8 +42,7 @@ class LiveTracking:
         if not self.points or any(p.shape != (4, 3) or not np.isfinite(p).all() for p in self.points.values()):
             raise ValueError("Geometry YAML must contain four finite 3D corners for each marker.")
         dictionary = document["instrument"]["marker_dictionary"]
-        self.denoiser = TrackingDenoiser()
-        self.tracker = NavigationTracking(dictionary, self.points, self.denoiser)
+        self.tracker = NavigationTracking(dictionary, self.points)
         self.tracking_adapter = None
         self.tip = None
         if document.get("tip_offset_source") == "fixed_sphere_center_multi_pose_pivot":
