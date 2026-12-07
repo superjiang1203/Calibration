@@ -1,12 +1,10 @@
 """Project calibrated marker corners and the pivot tip onto a live preview."""
 
-import time
-
 import cv2
 import numpy as np
 import yaml
 
-from ..imu_calibration.alignment import load_mount, refit_translation
+from ..imu_calibration.alignment import load_mount
 from ..imu_calibration.attitude import ImuState
 from .marker_io import create_detector, detection_gray, load_camera
 from ..sensor_intrinsics.detection import prepare_gray8
@@ -35,7 +33,7 @@ class LiveMarkerDetection:
 
 
 class LiveTracking:
-    def __init__(self, geometry, intrinsics, imu_mount=None, imu_mode="tilt"):
+    def __init__(self, geometry, intrinsics, imu_mount=None):
         document = yaml.safe_load(geometry.read_text(encoding="utf-8-sig"))
         self.points = {int(mid): np.asarray(points, np.float64)
                        for mid, points in document["marker_positions"].items()}
@@ -54,29 +52,20 @@ class LiveTracking:
         self.adapter = None
         self.tip_roi = (None, "no_pose", None)
         self.imu = None
-        self.imu_issue = None
-        self.imu_adapter = None
-        self.imu_mode = imu_mode
         self.ekf = None
         if imu_mount is not None:
             if self.tip is None:
                 raise ValueError("IMU 辅助需要带已标定末端的几何 YAML。")
-            self.mount = load_mount(imu_mount, geometry)
+            self.ekf = PoseEKF(load_mount(imu_mount, geometry))
             self.imu = ImuState("rion_imu406")
-            if imu_mode == "ekf":
-                self.ekf = PoseEKF(self.mount)
 
     def overlay(self, image, preview, adapter, captured=None):
         self.tip_roi = (None, "no_pose", None)
-        self.imu_issue = "waiting_pose" if self.imu is not None else None
         if self.tracking_adapter is not adapter:
             self.tracker.reset()
             if self.ekf is not None:
                 self.ekf.reset()
             self.tracking_adapter = adapter
-        if self.imu is not None and self.ekf is None and self.imu_adapter is not adapter:
-            self.imu.startup_alignment.start(self.mount, self.imu_mode)
-            self.imu_adapter = adapter
         if not self.uses_yaml and self.adapter is not adapter:
             factory = adapter.metadata().get("sdk_intrinsics")
             if not factory:
@@ -122,6 +111,7 @@ class LiveTracking:
                     cv2.polylines(display, [polygon], True, (50, 230, 80), 2, cv2.LINE_AA)
                     cv2.putText(display, str(mid), tuple(polygon[0]), cv2.FONT_HERSHEY_SIMPLEX, .6, (50, 230, 80), 2)
             if accepted:
+                tip_pose = visual_pose
                 message = "IDs: " + ", ".join(map(str, accepted)) + " | measured: cyan / projected: green"
                 angles = cv2.RQDecomp3x3(rotation)[0]
                 lines.append("Visual target XYZ mm: " + " ".join(f"{value:.2f}" for value in t.ravel()))
@@ -155,11 +145,6 @@ class LiveTracking:
                     lines.append("Holdout RMS: show at least 3 IDs")
                 if self.tip is None:
                     lines.append("Tip not calibrated")
-                else:
-                    tip_pose = visual_pose
-                    if self.imu is not None and self.ekf is None:
-                        tip_pose = self.assisted_tip_pose(captured, visual_pose, accepted, measured, residuals, k, d)
-                        tip_source = "IMU tilt" if self.imu_mode == "tilt" else "IMU full"
         if self.ekf is not None:
             samples = self.imu.samples_between(captured - 0.5, captured, "rion_imu406") if captured is not None else []
             tip_pose = self.ekf.step(captured, samples, visual_pose)
@@ -181,35 +166,6 @@ class LiveTracking:
                                    cv2.MARKER_CROSS, 24, 2, cv2.LINE_AA)
                 lines.append(f"{tip_source} tip XYZ mm: " + " ".join(f"{value:.1f}" for value in xyz))
         return self.with_hud(display, [message, *lines])
-
-    def assisted_tip_pose(self, captured, visual, accepted, measured, residuals, k, d):
-        if captured is None or len(accepted) < 2 or np.sqrt(np.mean(np.square(residuals))) > 1:
-            return None
-        rotation, translation = visual
-        try:
-            refined = self.imu.startup_alignment.pose(captured, rotation, time.monotonic())
-        except ValueError:
-            self.imu_issue = "tilt_rejected"
-            return None
-        if refined is None:
-            return None
-        obj = np.concatenate([self.points[mid] for mid in accepted])
-        pixels = np.concatenate([measured[mid] for mid in accepted]).astype(np.float64)
-        try:
-            translation, _ = refit_translation(refined, translation, obj, pixels, k, d, 1.0)
-        except ValueError:
-            self.imu_issue = "projection_rejected"
-            return None
-        self.imu_issue = None
-        return refined, translation
-
-    def imu_status(self):
-        if self.ekf is not None:
-            return {"phase": self.ekf.status}
-        status = self.imu.startup_alignment.status(time.monotonic())
-        if status is not None:
-            status["issue"] = self.imu_issue
-        return status
 
     @staticmethod
     def with_hud(display, lines):

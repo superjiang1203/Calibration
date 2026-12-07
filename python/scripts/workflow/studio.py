@@ -102,10 +102,13 @@ class RecentPaths:
                 or not isinstance(key, str) or key not in PATH_FIELDS or not isinstance(value, str)
                 or len(value) > 4096 or any(c in value for c in "\0\r\n")):
             raise ValueError("文件路径设置无效")
+        self.save_fields(mode, {key: value})
+
+    def save_fields(self, mode, options):
         with self.lock:
             saved = self._read()
             fields = saved.get(mode, {})
-            saved[mode] = dict(fields if isinstance(fields, dict) else {}, **{key: value})
+            saved[mode] = dict(fields if isinstance(fields, dict) else {}, **options)
             self._write(saved)
 
     def capture_resume(self, mode):
@@ -300,7 +303,7 @@ class Studio:
     def start(self, mode, *, command=None, session=None, calibration_dir=None,
               preset=None, geometry=None, intrinsics=None, frame=None, camera=None,
               camera_intrinsics=None, factory_output=None, imu_source=None, imu_port=None, marker_dictionary=None,
-              pivot_imu_mount=None, tracking_imu_mount=None, tracking_imu_mode=None):
+              pivot_imu_mount=None, tracking_imu_mount=None):
         with self.lock:
             if self.closing:
                 raise ValueError("工作台正在退出。")
@@ -335,8 +338,6 @@ class Studio:
                 raise ValueError("请选择已经标定好的 Marker 几何 YAML。")
             if tracking_imu_mount is not None and not (tracking and geometry and not marker_dictionary):
                 raise ValueError("IMU 辅助需要选择相机的几何识别与末端标定 YAML。")
-            if tracking_imu_mode is not None and (tracking_imu_mode not in ("tilt", "full", "ekf") or not tracking_imu_mount):
-                raise ValueError("请选择有效的相机预览 IMU 模式和安装报告。")
             if ((mode not in ("imu", "imu_calibration") and imu_source is not None)
                     or (imu_port is not None and mode not in ("imu", "imu_calibration")
                         and not (mode == "pivot" and pivot_imu_mount) and not tracking_imu_mount)
@@ -418,8 +419,7 @@ class Studio:
                         arguments.extend(("--tracking-intrinsics", intrinsics))
                     if tracking_imu_mount:
                         arguments.extend(("--tracking-imu-mount", tracking_imu_mount,
-                                          "--tracking-imu-port", imu_port or "auto",
-                                          "--tracking-imu-mode", tracking_imu_mode or "tilt"))
+                                          "--tracking-imu-port", imu_port or "auto"))
             elif mode == "vcamera":
                 entry = "python.scripts.calibrate"
                 arguments = ["inspect-vcamera", *location]
@@ -486,6 +486,17 @@ class Studio:
                 None,
             )
             self.logs.clear()
+            if tracking and self.recent:
+                options = {"preset": preset or profile, "marker_dictionary": marker_dictionary or ""}
+                if not marker_dictionary:
+                    options.update(geometry=geometry or "", intrinsics=intrinsics or "",
+                                   tracking_imu_mode="ekf" if tracking_imu_mount else "vision")
+                    if tracking_imu_mount:
+                        options.update(tracking_imu_mount=tracking_imu_mount, imu_port=imu_port or "auto")
+                try:
+                    self.recent.save_fields(mode, options)
+                except OSError as error:
+                    self.logs.append(f"相机预览选项保存失败：{error}")
             self.phase = "solve" if offline else None
             self.session, self.result = session, None
             self.capture_options = None
@@ -670,7 +681,7 @@ def main(argv=None):
                     if not isinstance(options, dict) or options.keys() - {
                         "command", "session", "calibration_dir", "preset", "geometry", "intrinsics", "frame",
                         "camera", "camera_intrinsics", "factory_output", "imu_source", "imu_port", "marker_dictionary",
-                        "pivot_imu_mount", "tracking_imu_mount", "tracking_imu_mode",
+                        "pivot_imu_mount", "tracking_imu_mount",
                     }:
                         raise ValueError("任务参数无效")
                     studio.start(self.path.removeprefix("/start/"), **options)

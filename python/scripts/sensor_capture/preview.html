@@ -616,14 +616,6 @@ async function refresh() {
             ekf_waiting_vision: 'EKF · 等待视觉位姿',
             ekf_visual: 'EKF · 视觉校正与 IMU 预测',
             ekf_prediction: 'EKF · 短时惯性预测',
-            waiting_imu: 'IMU 辅助 · 等待串口数据',
-            waiting_gravity: 'IMU 倾斜 · 请停稳并让两个 Marker 入镜，建立相机竖直方向',
-            stabilizing: `IMU 辅助 · 请保持静止 ${(alignment.seconds ?? 0).toFixed(1)} / 5.0 s`,
-            waiting_vision: 'IMU 辅助 · 等待至少两个清晰 Marker 和同期姿态',
-            aligned: alignment.issue === 'tilt_rejected' ? 'IMU 倾斜 · 方向不一致或航向退化'
-                : alignment.issue === 'projection_rejected' ? 'IMU 辅助 · 本帧角点重投影未通过'
-                : alignment.issue ? 'IMU 辅助 · 等待同期 IMU 与可靠 Marker 角点'
-                : alignment.mode === 'tilt' ? 'IMU 倾斜 + 视觉航向' : '完整 IMU 姿态 · 已对齐'
         })[alignment.phase];
         previewTiming.hidden = !timing || !state.has_frame;
         if (!previewTiming.hidden) {

@@ -49,9 +49,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--camera", choices=("galaxy", "vcamera"), help="Marker 或竖轴采集使用的相机")
     parser.add_argument("--camera-intrinsics", type=Path, help="所选相机的内参 YAML")
     parser.add_argument("--tracking-geometry", type=Path)
-    parser.add_argument("--tracking-imu-mount", type=Path)
+    parser.add_argument("--tracking-imu-mount", type=Path, help="用于启用相机末端预览的 IMU EKF")
     parser.add_argument("--tracking-imu-port", default="auto")
-    parser.add_argument("--tracking-imu-mode", choices=("tilt", "full", "ekf"), default="tilt")
+    parser.add_argument("--tracking-imu-mode", choices=("ekf",), help=argparse.SUPPRESS)
     parser.add_argument("--marker-dictionary")
     parser.add_argument("--pivot-geometry", type=Path)
     parser.add_argument("--pivot-imu-mount", type=Path)
@@ -97,6 +97,8 @@ def main(argv=None) -> int:
         parser.error("--calibration-dir is only used by verify")
     if (args.camera_intrinsics and args.camera != "galaxy") or (args.camera and args.command not in ("run", "capture")):
         parser.error("--camera-intrinsics applies only to Galaxy capture")
+    if args.tracking_imu_mode and not args.tracking_imu_mount:
+        parser.error("--tracking-imu-mode ekf requires --tracking-imu-mount")
     if args.ssh:
         try:
             return run_workflow(args, PROJECT_ROOT)
@@ -131,8 +133,6 @@ def main(argv=None) -> int:
             raise ValueError("Tracking requires a Galaxy or Vcamera preview and a geometry YAML. Galaxy also requires intrinsics.")
         if args.tracking_imu_mount and not args.tracking_geometry:
             raise ValueError("IMU 辅助追踪需要指定含末端偏移的 --tracking-geometry。")
-        if args.tracking_imu_mode != "tilt" and not args.tracking_imu_mount:
-            raise ValueError("完整 IMU 姿态和 EKF 需要 --tracking-imu-mount。")
         if args.camera and configured_mode not in ("marker_geometry", "marker_pivot"):
             raise ValueError("相机切换用于 Marker 几何和竖轴采集。其他标定使用任务配置的传感器组合。")
         if configured_mode == "marker_pivot":
@@ -176,7 +176,6 @@ def main(argv=None) -> int:
                 session_path(args.tracking_geometry),
                 session_path(args.tracking_intrinsics) if args.tracking_intrinsics else None,
                 imu_mount=session_path(args.tracking_imu_mount) if args.tracking_imu_mount else None,
-                imu_mode=args.tracking_imu_mode,
             )
             if args.tracking_imu_mount:
                 config["tracking_imu"] = (args.tracking_imu_port, 115200, 0)

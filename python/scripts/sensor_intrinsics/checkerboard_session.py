@@ -181,8 +181,8 @@ def _capture_session(config, session_path, view):
                             if str(error) != tracking_error:
                                 tracking_error = str(error)
                                 view.log(f'Marker 追踪无法叠加：{error}')
-                    if config.get('tracking_imu'):
-                        view.imu_alignment = tracking.imu_status()
+                    if ekf is not None:
+                        view.imu_alignment = {'phase': ekf.status}
                     view.preview_timing = {
                         'acquisition_fps': acquisition_fps, 'tracking_ms': tracking_ms,
                         'processing_ms': (time.monotonic() - received) * 1000,

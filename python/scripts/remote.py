@@ -143,8 +143,7 @@ def run_workflow(args, root, *, marker=False):
             command_args.extend((flag, remote_path(value, root)))
     script = "calibrate_marker.py" if marker else "calibrate.py"
     if getattr(args, "tracking_imu_mount", None):
-        command_args.extend(("--tracking-imu-port", args.tracking_imu_port,
-                             "--tracking-imu-mode", args.tracking_imu_mode))
+        command_args.extend(("--tracking-imu-port", args.tracking_imu_port))
     if getattr(args, "pivot_imu_mount", None):
         command_args.extend(("--pivot-imu-port", args.pivot_imu_port))
     if camera := getattr(args, "camera", None):

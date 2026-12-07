@@ -175,8 +175,8 @@ const inputs = {
     imu_source: ['IMU 数据源', ''],
     imu_port: ['IMU406 串口（相机执行主机）', 'auto、COM5 或 /dev/ttyUSB0'],
     pivot_imu_mount: ['IMU 安装标定报告（执行主机，留空使用纯视觉）', 'data/…/IMU_rotation.json'],
-    tracking_imu_mount: ['IMU 辅助末端 · 安装报告（执行主机，留空关闭）', 'data/…/IMU_rotation.json'],
-    tracking_imu_mode: ['IMU 姿态来源', '']
+    tracking_imu_mount: ['IMU 安装报告（执行主机）', 'data/…/IMU_rotation.json'],
+    tracking_imu_mode: ['末端追踪', '']
 };
 const fieldSections = [
     ['采集选项', ['camera', 'marker_dictionary', 'imu_source', 'imu_port', 'tracking_imu_mode']],
@@ -186,7 +186,7 @@ const fieldSections = [
 const shortLabels = {
     preset: '任务配置', geometry: '靶标几何', intrinsics: '相机内参',
     camera_intrinsics: '执行主机内参', pivot_imu_mount: 'IMU 安装报告',
-    tracking_imu_mount: '末端辅助报告', imu_port: 'IMU 串口',
+    tracking_imu_mount: 'IMU 安装报告', imu_port: 'IMU 串口',
     session: '采集会话', calibration_dir: '标定结果目录',
     factory_output: '出厂内参保存路径', frame: '测试帧保存路径'
 };
@@ -260,14 +260,18 @@ function renderPanel() {
     const selectedCamera = values[selected].camera;
     const cameraOverride = ['marker', 'pivot'].includes(selected) && selectedCamera;
     const imuPage = ['imu', 'imu_calibration'].includes(selected);
+    const previewTracking = ['galaxy', 'vcamera'].includes(selected);
+    const directDetection = previewTracking && values[selected].marker_dictionary;
+    const previewEkf = previewTracking && !directDetection && values[selected].tracking_imu_mode === 'ekf';
     const useFactoryImu = imuPage && selectedCamera === 'vcamera';
     const factoryMode = selected === 'intrinsics' && selectedCamera === 'vcamera';
     const fields = factoryMode ? ['camera', 'preset', 'factory_output']
         : useFactoryImu ? ['camera', 'imu_source', 'geometry']
         : cameraOverride === 'galaxy' ? [...mode.fields, 'camera_intrinsics'] : mode.fields;
     const visibleFields = imuPage && values[selected].imu_source === 'rion_imu406'
-        ? [...fields, 'imu_port', ...(selected === 'imu_calibration' ? ['session'] : [])] : values[selected].marker_dictionary
-            ? fields.filter(key => !['geometry', 'intrinsics', 'tracking_imu_mount', 'tracking_imu_mode', 'imu_port'].includes(key)) : fields;
+        ? [...fields, 'imu_port', ...(selected === 'imu_calibration' ? ['session'] : [])]
+        : directDetection ? fields.filter(key => !['geometry', 'intrinsics', 'tracking_imu_mount', 'tracking_imu_mode', 'imu_port'].includes(key))
+        : previewTracking && !previewEkf ? fields.filter(key => !['tracking_imu_mount', 'imu_port'].includes(key)) : fields;
     const actions = factoryMode
         ? [['capture', '打开 RGB 预览'], ['factory', '读取出厂内参', 'factory_output']]
         : useFactoryImu ? [['preview', mode.actions[0][1], 'geometry']] : mode.actions;
@@ -287,7 +291,6 @@ function renderPanel() {
         const isSelect = ['camera', 'imu_source', 'marker_dictionary', 'tracking_imu_mode'].includes(key);
         const field = document.createElement(isSelect ? 'select' : 'input');
         label.className = isSelect ? 'field select-field' : 'field';
-        const previewTracking = ['galaxy', 'vcamera'].includes(selected);
         const trackingTitle = key === 'geometry' ? 'Marker 几何或末端 YAML（执行主机，可选）'
             : key === 'intrinsics' ? '追踪用相机内参 YAML（执行主机）' : title;
         const fieldTitle = selected === 'imu_calibration' && key === 'session'
@@ -309,8 +312,7 @@ function renderPanel() {
             field.add(new Option('ICM42670 / JY931', 'icm42670'));
             field.add(new Option('瑞芬 IMU406', 'rion_imu406'));
         } else if (key === 'tracking_imu_mode') {
-            field.add(new Option('IMU 倾斜 + 视觉航向', ''));
-            field.add(new Option('完整 IMU 姿态（停稳 5 秒对齐）', 'full'));
+            field.add(new Option('纯视觉', 'vision'));
             field.add(new Option('视觉 + IMU EKF', 'ekf'));
         } else if (key === 'marker_dictionary') {
             field.add(new Option('几何识别（填写 YAML 启用）', ''));
@@ -324,13 +326,13 @@ function renderPanel() {
         } else {
             field.placeholder = hint;
         }
-        field.value = values[selected][key] || '';
+        field.value = key === 'tracking_imu_mode' ? (previewEkf ? 'ekf' : 'vision') : values[selected][key] || '';
         if (!isSelect && field.value) field.title = field.value;
         field.addEventListener('input', () => {
             values[selected][key] = field.value;
             if (!isSelect) field.title = field.value || fieldTitle;
             if (captureModes.includes(selected) && key === 'session') captureSessionEdited[selected] = true;
-            if (key === 'imu_source' || key === 'marker_dictionary') {
+            if (['imu_source', 'marker_dictionary', 'tracking_imu_mode'].includes(key)) {
                 renderPanel();
                 return;
             }
@@ -370,6 +372,10 @@ function renderPanel() {
         button.classList.toggle('primary', index === 0);
         const overrideCapture = cameraOverride && ['run', 'capture'].includes(command);
         if (overrideCapture && selectedCamera === 'galaxy') required.push('camera_intrinsics');
+        if (command === 'capture' && previewEkf) {
+            required.push('geometry', 'tracking_imu_mount');
+            if (selected === 'galaxy') required.push('intrinsics');
+        }
         button.dataset.required = required.join(',');
         button.onclick = () => {
             const payload = {command};
@@ -385,13 +391,15 @@ function renderPanel() {
                 optional.push('pivot_imu_mount');
                 if (values.pivot.pivot_imu_mount && command !== 'calibrate') optional.push('imu_port');
             }
-            if (command === 'capture' && ['galaxy', 'vcamera'].includes(selected)) {
-                if (values[selected].marker_dictionary) {
+            if (command === 'capture' && previewTracking) {
+                if (directDetection) {
                     optional.push('marker_dictionary');
                 } else {
-                    optional.push('geometry');
-                    if (selected === 'galaxy') optional.push('intrinsics');
-                    if (values[selected].tracking_imu_mount) optional.push('tracking_imu_mount', 'tracking_imu_mode', 'imu_port');
+                    if (previewEkf) optional.push('imu_port');
+                    else {
+                        optional.push('geometry');
+                        if (selected === 'galaxy') optional.push('intrinsics');
+                    }
                 }
             }
             for (const key of [...required, ...optional]) {
