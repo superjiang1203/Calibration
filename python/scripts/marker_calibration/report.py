@@ -42,7 +42,11 @@ def build(root):
         (root / "image_quality.json").read_text(encoding="utf-8")
     )
     ordinary = json.loads((root / "validation_report.json").read_text(encoding="utf-8"))
-    lengths = quality["marker_lengths_mm"]
+    edges = quality.get("marker_edge_lengths_mm")
+    if edges is None:
+        edges = {mid: dict.fromkeys(("top", "bottom", "left", "right"), length)
+                 for mid, length in quality["marker_lengths_mm"].items()}
+    lengths = {mid: sides["top"] for mid, sides in edges.items()}
     ids = sorted(int(mid) for mid in lengths)
     fig, axes = plt.subplots(2, 2, figsize=(11, 8), layout="constrained")
     for observations, label, color in [
@@ -112,7 +116,7 @@ def build(root):
         return f"data:{mime};base64," + base64.b64encode(path.read_bytes()).decode()
 
     edge_rows = "".join(
-        f"<tr><td>{mid}</td><td>{lengths[str(mid)]:.6f}</td><td>{summary['eligible_test_per_id_px'][str(mid)]['rms']:.3f}</td><td>{summary['eligible_test_per_id_px'][str(mid)]['p95']:.3f}</td><td>{summary['eligible_test_per_id_px'][str(mid)]['count'] // 4}</td></tr>"
+        f"<tr><td>{mid}</td><td>{' / '.join(f'{v:.6f}' for v in edges[str(mid)].values())}</td><td>{summary['eligible_test_per_id_px'][str(mid)]['rms']:.3f}</td><td>{summary['eligible_test_per_id_px'][str(mid)]['p95']:.3f}</td><td>{summary['eligible_test_per_id_px'][str(mid)]['count'] // 4}</td></tr>"
         for mid in ids
     )
     fold_rows = "".join(
@@ -149,7 +153,7 @@ def build(root):
 <h2>整组留出：检查不同器械摆放之间的稳定性</h2><p>每轮完全移除一个拍摄组的 marker 几何观测，仅用其余六组估计九个码。相机内参在各轮保持固定。被移除组只用其训练部分估计器械到棋盘的六自由度放置变换，最后连续 20% 用于验证。三维几何变化直接在固定 ID84 坐标系中比较，没有缩放或额外对齐。</p>
 <table><tr><th>移除组</th><th>该组验证角点 RMS px</th><th>几何角点变化 RMS mm</th><th>最大变化 mm</th></tr>{fold_rows}</table>
 <h2>边长与坐标系</h2><p>长度单位为 mm；全部九个码边长自由估计。原点是 ID84 中心，解码后 +X 向右、+Y 向上、+Z 为码面外法向。四角按 OpenCV 解码顺序：左上、右上、右下、左下。</p>
-<table><tr><th>ID</th><th>边长 mm</th><th>有效验证角点 RMS px</th><th>P95 px</th><th>验证张数</th></tr>{edge_rows}</table>
+<table><tr><th>ID</th><th>上/下/左/右 mm</th><th>有效验证角点 RMS px</th><th>P95 px</th><th>验证张数</th></tr>{edge_rows}</table>
 <h2>与工程输出保持一致</h2><p>最终文件直接调用工程 <code>marker_calibration/marker_io.py::save_geometry()</code>，使用原 <code>double_cube_82_90.json</code> 的 instrument 与 tip_offset 配置。文件名、字段集合、schema_version、ID 整数键和行内三元坐标格式保持一致。</p>
 <pre>marker_positions:\n  84:\n  - [-L84/2, L84/2, 0.0]\n  - [ L84/2, L84/2, 0.0]\n  - [ L84/2,-L84/2, 0.0]\n  - [-L84/2,-L84/2, 0.0]\nreference_marker_id: 84\nscale_source: checkerboard_35_mm\nreference_marker_length_fixed: false\ntip_offset_source: configured_not_calibrated</pre>
 <p>方法和尺度的字段值如实记录此次棋盘标定；参考码长度不固定。<code>tip_offset: [0.0, 0.0, 0.0]</code> 是工程配置值，此次未估计器械尖端。</p>
@@ -292,7 +296,7 @@ def build_checkerboard_report(output):
         for mid in ids:
             p = report["per_id_test_px"][str(mid)]
             length_rows.append(
-                f"<tr><td>{tool}</td><td>{mid}</td><td>{fit['lengths_mm'][str(mid)]:.6f}</td><td>{p['count'] // 4}</td><td>{p['rms']:.3f}</td><td>{p['p95']:.3f}</td></tr>"
+                f"<tr><td>{tool}</td><td>{mid}</td><td>{' / '.join([format(fit['lengths_mm'][str(mid)], '.6f')] * 4)}</td><td>{p['count'] // 4}</td><td>{p['rms']:.3f}</td><td>{p['p95']:.3f}</td></tr>"
             )
     flagged = report["observations_flagged_over_3px_rmse"]["test"]
     bad_rows = "".join(
@@ -333,7 +337,7 @@ def build_checkerboard_report(output):
 <p>原始通用亚像素角点细化会在部分图上锁到白色贴纸外沿。新流程对黑到白的有符号梯度拟合四条直线，再以交点确定黑码边界。验证 RMS 在 A/B/C 上由首轮的 1.370/1.334/0.940 px 改善至 {report["summary_px"]["test"]["A"]["rms"]:.3f}/{report["summary_px"]["test"]["B"]["rms"]:.3f}/{report["summary_px"]["test"]["C"]["rms"]:.3f} px。低频 ID 17（2 次）和 37（3 次）缺乏稳定支持，未纳入器械几何。</p>
 <p>仍有 {flagged["count"]}/{flagged["total"]} 个验证“图像—marker”观测的 RMS 超过 3 px，均保留在上表统计中。尤其帧 232 的 ID 90 有一个明显错误角点，造成 C 的最大角点误差 20.610 px。训练数据中另有 23/2463 个观测超过 3 px，由鲁棒损失降低影响，没有按验证数据删除它们。</p>
 <table><tr><th>验证图像</th><th>ID</th><th>该码四角 RMS px</th></tr>{bad_rows}</table>
-<h2>每个 marker 的边长</h2><table><tr><th>器械</th><th>ID</th><th>边长 mm</th><th>验证观测张数</th><th>验证角点 RMS px</th><th>P95 px</th></tr>{"".join(length_rows)}</table>
+<h2>每个 marker 的边长</h2><table><tr><th>器械</th><th>ID</th><th>上/下/左/右 mm</th><th>验证观测张数</th><th>验证角点 RMS px</th><th>P95 px</th></tr>{"".join(length_rows)}</table>
 <h2>投影叠加检查</h2><p>下面包含每组代表性留出图和高误差图。绿色圈是检测，红色十字是训练几何预测，黄色连线表示差异；局部放大仅用于显示。</p>{"".join(gallery)}
 <h2>交付文件与复现</h2><ul><li><a href="camera_intrinsics.yml">camera_intrinsics.yml</a>：当前 Galaxy 红外相机内参。</li><li><a href="tool_A_geometry.yaml">A 几何（8 码，覆盖不完整）</a>、<a href="tool_B_geometry.yaml">B 几何（9 码）</a>、<a href="tool_C_geometry.yaml">C 几何（9 码）</a>：完整精度的角点坐标与边长。</li><li><a href="validation_report.json">validation_report.json</a>：全部验证指标、异常和毫米检查。</li><li>detections.json、fit.json、reprojection_observations.json：重检测、优化参数和逐观测误差；source_manifest.json 记录原始 317 张图像、317 个逐帧 JSON 以及 session.json 的 SHA-256。</li></ul>
 <pre>python -m python.scripts.marker_calibration.checkerboard fit --output .\npython -m python.scripts.marker_calibration.checkerboard validate --output .</pre>

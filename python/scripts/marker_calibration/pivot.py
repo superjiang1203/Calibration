@@ -12,7 +12,7 @@ import yaml
 from scipy.optimize import least_squares
 
 from .geometry import MARKER_OBSERVATION_LIMIT_PX, filter_view_markers, marker_pose_consensus
-from .marker_io import create_detector, detect, load_camera
+from .marker_io import create_detector, detect, load_camera, marker_edge_lengths
 
 
 MAX_PIVOT_TRAIN_RMS_MM = 0.5
@@ -500,7 +500,10 @@ def main(argv=None):
         print("Exporting fitted tip_offset. Independent validation has not passed.", flush=True)
         if os.environ.get("CALIBRATION_EMBEDDED") == "1":
             print("CALIBRATION_PIVOT_PHASE=paused", flush=True)
+    for field in ("marker_length", "marker_lengths", "marker_dimensions_mm"):
+        document.pop(field, None)
     document.update(
+        marker_edge_lengths_mm=marker_edge_lengths(document["marker_positions"]),
         tip_offset=offset.tolist(),
         sphere_center=offset.tolist(),
         tip_offset_source="fixed_sphere_center_multi_pose_pivot",

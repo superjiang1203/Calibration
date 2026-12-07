@@ -778,7 +778,7 @@ def group_validation(args):
 
 
 def export(args):
-    from .marker_io import save_geometry
+    from .marker_io import marker_edge_lengths, save_geometry
 
     output = Path(args.output)
     fit = json.loads((output / "fit.json").read_text(encoding="utf-8"))
@@ -865,7 +865,7 @@ def export(args):
         "passed": all(checks.values()),
         "checks": checks,
         "reference_marker_id": REFERENCE,
-        "marker_lengths_mm": lengths,
+        "marker_edge_lengths_mm": marker_edge_lengths(geometry),
         "scale_source": "checkerboard_35_mm",
         "reference_marker_length_fixed": False,
         "training_image_count": len(train),
@@ -890,7 +890,6 @@ def export(args):
     save_geometry(
         destination,
         geometry,
-        lengths,
         REFERENCE,
         config,
         optimization_method="checkerboard_metric_independent_square_joint_ba",

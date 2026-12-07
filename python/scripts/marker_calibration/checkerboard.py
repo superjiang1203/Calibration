@@ -1281,6 +1281,8 @@ def validate_all(args):
             ).tolist()
             for mid in ids
         }
+        from .marker_io import marker_edge_lengths
+
         document = {
             "schema_version": 1,
             "instrument": {
@@ -1292,8 +1294,7 @@ def validate_all(args):
                 "kind": "navigation_stick",
             },
             "marker_positions": positions,
-            "marker_lengths": {mid: lengths[mid] for mid in ids},
-            "marker_length": lengths[reference],
+            "marker_edge_lengths_mm": marker_edge_lengths(positions),
             "reference_marker_id": reference,
             "units": "mm",
             "scale_source": "checkerboard_35_mm",

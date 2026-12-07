@@ -356,24 +356,27 @@ class GeometryDumper(yaml.SafeDumper):
 GeometryDumper.add_representer(FlowSequence, lambda dumper, values: dumper.represent_sequence('tag:yaml.org,2002:seq', values, flow_style=True))
 
 
-def save_geometry(path, geometry, lengths, reference, config, *,
+def marker_edge_lengths(geometry):
+    result = {}
+    for mid, corners in sorted(geometry.items()):
+        points = np.asarray(corners, dtype=float)
+        top, right, bottom, left = np.linalg.norm(np.roll(points, -1, axis=0) - points, axis=1)
+        result[mid] = dict(top=float(top), bottom=float(bottom), left=float(left), right=float(right))
+    return result
+
+
+def save_geometry(path, geometry, reference, config, *,
                   optimization_method='pnp_voting_independent_square_ba',
-                  reference_marker_length_fixed=True, dimensions=None):
+                  reference_marker_length_fixed=True):
     document = {'schema_version': 1, 'instrument': dict(config['output']['instrument']),
                 'marker_positions': {mid: [FlowSequence(float(v) for v in point) for point in geometry[mid]] for mid in sorted(geometry)},
                 'tip_offset': FlowSequence(config['output']['tip_offset']),
-                'marker_length': float(lengths[reference]),
-                'marker_lengths': {mid: float(lengths[mid]) for mid in sorted(lengths)},
+                'marker_edge_lengths_mm': marker_edge_lengths(geometry),
                 'reference_marker_id': reference,
                 'optimization_method': optimization_method,
                 'scale_source': config['marker']['length_source'],
                 'reference_marker_length_fixed': bool(reference_marker_length_fixed),
                 'tip_offset_source': 'configured_not_calibrated'}
-    if dimensions is not None:
-        document['marker_dimensions_mm'] = {
-            mid: {axis: float(dimensions[mid][axis]) for axis in ('width', 'height')}
-            for mid in sorted(geometry)
-        }
     if config['marker'].get('geometry_model') == 'rectangle' and optimization_method == 'pnp_voting_independent_rectangle_ba':
         document['reference_marker_width_mm'] = float(config['marker']['reference_marker_length_mm'])
     temporary = path.with_name(f'.{path.stem}.{uuid.uuid4().hex}{path.suffix}')

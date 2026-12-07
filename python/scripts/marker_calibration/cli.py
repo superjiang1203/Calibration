@@ -13,7 +13,7 @@ import cv2
 from ..session_storage import session_path, timestamp_directory, write_json
 from ..remote import add_target_arguments, run_workflow
 from ..workflow.config import PROJECT_ROOT
-from .marker_io import DEFAULT_CONFIG, detect_session, load_camera, load_config, save_geometry, select_capture_camera
+from .marker_io import DEFAULT_CONFIG, detect_session, load_camera, load_config, marker_edge_lengths, save_geometry, select_capture_camera
 
 
 def build_parser():
@@ -132,20 +132,23 @@ def main(argv=None):
         if board:
             from .checkerboard_geometry import calibrate_squares
 
-            geometry, lengths, reference, report = calibrate_squares(
+            geometry, _, reference, report = calibrate_squares(
                 views, ids, marker, camera, config['calibration'], output)
             method = 'checkerboard_joint_square_ba'
         else:
             from .geometry import calibrate
 
-            geometry, lengths, reference, report = calibrate(
+            geometry, _, reference, report = calibrate(
                 views, ids, marker['reference_marker_id'], length, camera, config['calibration'], model=model)
             method = f'pnp_voting_independent_{model}_ba'
         report['scale_source'] = config['marker']['length_source']
         report['image_count'] = len(detections['images'])
+        report.pop('marker_lengths_mm', None)
+        report.pop('marker_dimensions_mm', None)
+        edges = marker_edge_lengths(geometry)
+        report['marker_edge_lengths_mm'] = edges
         write_json(output / 'marker_calibration_quality.json', report)
-        sizes = report.get('marker_dimensions_mm', lengths)
-        print(f'Reference ID: {reference}; {model} dimensions (mm): {sizes}', flush=True)
+        print(f'Reference ID: {reference}; marker edges (mm): {edges}', flush=True)
         print(f'Quality checks: {report["checks"]}', flush=True)
         if board:
             minimum = report['minimum_export_training_images_per_id']
@@ -177,10 +180,9 @@ def main(argv=None):
             print('Calibration checks failed; quality report saved. No geometry YAML written.', file=sys.stderr)
             return 1
         destination = output / config['output']['filename']
-        save_geometry(destination, geometry, lengths, reference, config,
+        save_geometry(destination, geometry, reference, config,
                       optimization_method=method,
-                      reference_marker_length_fixed=board is None and model == 'square',
-                      dimensions=report.get('marker_dimensions_mm'))
+                      reference_marker_length_fixed=board is None and model == 'square')
         if metadata and metadata.get('calibration_type') == 'marker_geometry':
             metadata['calibration_complete'] = True
             metadata.pop('capture_supplement', None)

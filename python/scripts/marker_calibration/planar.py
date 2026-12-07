@@ -775,18 +775,15 @@ def export(args):
         "quality_summary": summary,
         "group_validation": groups,
         "view_angle_range_deg": diversity,
-        "legacy_marker_lengths_semantics": "mean of four edges; use marker_positions for actual geometry",
         "absolute_accuracy_guaranteed": False,
     }
     b.write_json(output / "marker_calibration_quality.json", quality)
     if not quality["passed"]:
         raise ValueError(f"Planar quality gates failed: {checks}")
     config["marker"]["length_source"] = "checkerboard_35_mm"
-    means = {mid: float(np.mean(edge_lengths(p))) for mid, p in points.items()}
     save_geometry(
         output / config["output"]["filename"],
         points,
-        means,
         84,
         config,
         optimization_method="checkerboard_metric_planar_quadrilateral_joint_ba",
@@ -800,8 +797,6 @@ def export(args):
             "marker_edge_lengths": {
                 mid: edge_lengths(q).tolist() for mid, q in points.items()
             },
-            "legacy_marker_lengths": means,
-            "legacy_semantics": "arithmetic mean only; use the four corners for geometry",
         },
     )
     angle_changes = {}
@@ -850,7 +845,6 @@ def export(args):
             "reference_marker_id": 84,
             "reference_marker_shape_fixed": False,
             "tip_offset_calibrated": False,
-            "legacy_marker_lengths_semantics": "mean of four independently estimated edges; actual corners in marker_positions",
         },
     )
     print("PLANAR_EXPORTED", str(output / config["output"]["filename"]), flush=True)
@@ -1055,7 +1049,7 @@ def render_report(root):
 <table><tr><th>指标</th><th>正方形</th><th>平面四边形</th></tr><tr><td>训练 marker 角点 RMS px</td><td>{metric("square", "train"):.6f}</td><td>{metric("planar", "train"):.6f}</td></tr><tr><td>留出 marker 角点 RMS px</td><td>{metric("square", "test"):.6f}</td><td>{metric("planar", "test"):.6f}</td></tr><tr><td>训练鲁棒目标（含棋盘）</td><td>{comparison["square_robust_cost"]:.6f}</td><td>{comparison["planar_robust_cost"]:.6f}</td></tr></table>
 <div class="note">本批数据训练误差略降，留出 RMS 略升。新增模型已实现，但这些结果不支持宣称它比正方形模型更准确。估计出来的微小边长差异也可能包含角点噪声和模型误差。两种结果均保留，没有覆盖先前标定。</div>
 <img src="{image}" alt="同观测模型误差及整组留出稳定性对比">
-<h2>每码四条边长，单位 mm</h2><p>边顺序为解码角点 0→1、1→2、2→3、3→0。完整四角坐标在 YAML 的 marker_positions。为兼容旧格式，marker_lengths 和 marker_length 记录四边算术平均；它们不能替代实际四边形几何。</p>
+<h2>每码四条边长，单位 mm</h2><p>边顺序为解码角点 0→1、1→2、2→3、3→0，对应上、右、下、左。YAML 的 marker_positions 保存四角，marker_edge_lengths_mm 按边名称记录边长。</p>
 <table><tr><th>ID</th><th>边01</th><th>边12</th><th>边23</th><th>边30</th><th>最大减最小</th></tr>{"".join(edge_rows)}</table>
 <h2>四条边之间的夹角与整体空间分布</h2><p>角度在四个角点定义：θ0是边30与01的内角，θ1是边01与12的内角，θ2是边12与23的内角，θ3是边23与30的内角。当前范围为{angle_values.min():.3f}°～{angle_values.max():.3f}°。这些内角由坐标计算，未施加90°约束。</p>
 <table><tr><th>ID</th><th>θ0 (°)</th><th>θ1 (°)</th><th>θ2 (°)</th><th>θ3 (°)</th></tr>{angle_rows}</table>
@@ -1078,7 +1072,7 @@ python -m python.scripts.marker_calibration.report --output output/marker_geomet
 
 最终几何：double_cube_geometry.yaml；图文报告：marker_calibration_report.html。
 每个码严格共面，四条边和夹角自由；参考码84的形状也自由。
-marker_positions为实际几何。兼容字段marker_lengths仅表示四边算术平均，四条边的值在marker_calibration_quality.json中。
+marker_positions 为实际几何。marker_edge_lengths_mm 分别记录上、下、左、右四条边长。
 
 本批数据训练RMS从0.237006降至0.235503 px，留出RMS从0.345356变为0.346521 px，未体现更好的泛化。新结果不覆盖原正方形结果。
 """,
