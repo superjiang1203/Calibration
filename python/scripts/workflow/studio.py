@@ -335,7 +335,7 @@ class Studio:
                 raise ValueError("请选择已经标定好的 Marker 几何 YAML。")
             if tracking_imu_mount is not None and not (tracking and geometry and not marker_dictionary):
                 raise ValueError("IMU 辅助需要选择相机的几何识别与末端标定 YAML。")
-            if tracking_imu_mode is not None and (tracking_imu_mode not in ("tilt", "full") or not tracking_imu_mount):
+            if tracking_imu_mode is not None and (tracking_imu_mode not in ("tilt", "full", "ekf") or not tracking_imu_mount):
                 raise ValueError("请选择有效的相机预览 IMU 模式和安装报告。")
             if ((mode not in ("imu", "imu_calibration") and imu_source is not None)
                     or (imu_port is not None and mode not in ("imu", "imu_calibration")

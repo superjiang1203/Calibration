@@ -73,6 +73,8 @@ def _capture_session(config, session_path, view):
     view.pair_ready = False
     failed = []
     tracking = config.get('live_tracking')
+    ekf = getattr(tracking, 'ekf', None)
+    denoiser = getattr(tracking, 'denoiser', None)
     view.tip_roi_enabled = getattr(tracking, 'tip', None) is not None
     tracking_error = None
     arrivals = deque()
@@ -181,12 +183,12 @@ def _capture_session(config, session_path, view):
                                 tracking_error = str(error)
                                 view.log(f'Marker 追踪无法叠加：{error}')
                     if config.get('tracking_imu'):
-                        view.imu_alignment = tracking.imu.startup_alignment.status(time.monotonic())
-                        if view.imu_alignment is not None:
-                            view.imu_alignment['issue'] = tracking.imu_issue
+                        view.imu_alignment = tracking.imu_status()
                     view.preview_timing = {
                         'acquisition_fps': acquisition_fps, 'tracking_ms': tracking_ms,
                         'processing_ms': (time.monotonic() - received) * 1000,
+                        'imu_hz': ekf.imu_hz if ekf is not None else None,
+                        'denoise_device': denoiser.device if denoiser is not None else None,
                     }
                 else:
                     gray = prepare_gray8(image)

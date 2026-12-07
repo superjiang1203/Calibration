@@ -6,3 +6,4 @@ scipy>=1.11
 PyYAML>=6.0
 paramiko>=3.4
 pyserial>=3.5,<4
+onnxruntime>=1.19.2

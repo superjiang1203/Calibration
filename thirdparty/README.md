@@ -15,3 +15,5 @@ gxipy 另需 Galaxy 原生运行库；其 NumPy 2 旧接口兼容由项目适配
 已在 Ubuntu 22.04 / CPython 3.10 / NumPy 2.2.6 验证绑定导入和必要 API，未验证真实相机采集或全部奥比示例。
 
 厂商包适用各自原有许可；保留的第三方许可见 [licenses/](licenses/)，校验和见 [SHA256SUMS](SHA256SUMS)。
+
+几何预览使用与 neuro_navi 相同的固定 σ=35 FFDNet 灰度模型。模型和 MIT 许可见 [ffdnet/](ffdnet/)。

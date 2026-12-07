@@ -51,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tracking-geometry", type=Path)
     parser.add_argument("--tracking-imu-mount", type=Path)
     parser.add_argument("--tracking-imu-port", default="auto")
-    parser.add_argument("--tracking-imu-mode", choices=("tilt", "full"), default="tilt")
+    parser.add_argument("--tracking-imu-mode", choices=("tilt", "full", "ekf"), default="tilt")
     parser.add_argument("--marker-dictionary")
     parser.add_argument("--pivot-geometry", type=Path)
     parser.add_argument("--pivot-imu-mount", type=Path)
@@ -131,8 +131,8 @@ def main(argv=None) -> int:
             raise ValueError("Tracking requires a Galaxy or Vcamera preview and a geometry YAML. Galaxy also requires intrinsics.")
         if args.tracking_imu_mount and not args.tracking_geometry:
             raise ValueError("IMU 辅助追踪需要指定含末端偏移的 --tracking-geometry。")
-        if args.tracking_imu_mode == "full" and not args.tracking_imu_mount:
-            raise ValueError("完整 IMU 姿态需要 --tracking-imu-mount。")
+        if args.tracking_imu_mode != "tilt" and not args.tracking_imu_mount:
+            raise ValueError("完整 IMU 姿态和 EKF 需要 --tracking-imu-mount。")
         if args.camera and configured_mode not in ("marker_geometry", "marker_pivot"):
             raise ValueError("相机切换用于 Marker 几何和竖轴采集。其他标定使用任务配置的传感器组合。")
         if configured_mode == "marker_pivot":

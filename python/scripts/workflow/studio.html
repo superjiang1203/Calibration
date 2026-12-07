@@ -311,6 +311,7 @@ function renderPanel() {
         } else if (key === 'tracking_imu_mode') {
             field.add(new Option('IMU 倾斜 + 视觉航向', ''));
             field.add(new Option('完整 IMU 姿态（停稳 5 秒对齐）', 'full'));
+            field.add(new Option('视觉 + IMU EKF', 'ekf'));
         } else if (key === 'marker_dictionary') {
             field.add(new Option('几何识别（填写 YAML 启用）', ''));
             field.add(new Option('直接识别 · AprilTag 36h11', 'DICT_APRILTAG_36h11'));
