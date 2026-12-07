@@ -74,7 +74,9 @@ def _capture_session(config, session_path, view):
     failed = []
     tracking = config.get('live_tracking')
     ekf = getattr(tracking, 'ekf', None)
-    view.tip_roi_enabled = getattr(tracking, 'tip', None) is not None
+    tracking_active = view.tracking_enabled = view.tracking_available = tracking is not None
+    has_tip = getattr(tracking, 'tip', None) is not None
+    view.tip_roi_enabled = tracking_active and has_tip
     tracking_error = None
     arrivals = deque()
     preview_only = config['mode'] == 'camera_preview'
@@ -161,15 +163,22 @@ def _capture_session(config, session_path, view):
                     display = image if image.dtype == np.uint8 else prepare_gray8(image)
                     preview, _ = preview_image(display, settings['preview_max_width'], settings['preview_max_height'])
                     tracking_ms = None
-                    if tracking:
+                    tip_roi = None
+                    enabled = view.tracking_enabled
+                    if enabled != tracking_active:
+                        reset = getattr(tracking, 'reset', None)
+                        if reset is not None:
+                            reset()
+                        tracking_active = enabled
+                    if enabled:
                         tracking_started = time.monotonic()
                         try:
                             if config.get('tracking_imu'):
                                 preview = tracking.overlay(image, preview, adapters[0][0], timestamps[label] / 1e6)
                             else:
                                 preview = tracking.overlay(image, preview, adapters[0][0])
-                            if view.tip_roi_enabled:
-                                view.tip_roi = tracking.tip_roi
+                            if has_tip:
+                                tip_roi = tracking.tip_roi
                             tracking_error = None
                             tracking_ms = (time.monotonic() - tracking_started) * 1000
                         except (ValueError, KeyError, RuntimeError, cv2.error) as error:
@@ -181,12 +190,15 @@ def _capture_session(config, session_path, view):
                             if str(error) != tracking_error:
                                 tracking_error = str(error)
                                 view.log(f'Marker 追踪无法叠加：{error}')
-                    if ekf is not None:
-                        view.imu_alignment = {'phase': ekf.status}
+                    with view.lock:
+                        show_tracking = enabled and view.tracking_enabled
+                        view.tip_roi_enabled = show_tracking and has_tip
+                        view.tip_roi = tip_roi if view.tip_roi_enabled else None
+                        view.imu_alignment = {'phase': ekf.status} if show_tracking and ekf is not None else None
                     view.preview_timing = {
                         'acquisition_fps': acquisition_fps, 'tracking_ms': tracking_ms,
                         'processing_ms': (time.monotonic() - received) * 1000,
-                        'imu_hz': ekf.imu_hz if ekf is not None else None,
+                        'imu_hz': ekf.imu_hz if show_tracking and ekf is not None else None,
                     }
                 else:
                     gray = prepare_gray8(image)

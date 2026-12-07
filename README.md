@@ -76,6 +76,8 @@ Galaxy 灰度和 Vcamera RGB 预览也可点击「开始录像」。录像保存
 
 ## 配置和结果
 
+Galaxy 或 Vcamera 预览配置了 Marker 识别后，可用画面上方的「靶标追踪」按钮暂停识别和叠加，继续调节曝光和增益。重新开启后从当前画面重新捕获靶标。录像期间开关锁定，以保持视频画面尺寸一致。
+
 - 工作台各页签使用的配置在 [configs/studio.json](configs/studio.json)。传 `studio --config 路径` 可切换整套预设。
 - 相机分辨率、曝光、增益和设备选择在 `configs/cameras/`。棋盘格数和格长在标定任务的配置里。同一双目任务的两台相机须能被同一执行主机访问。
 - SSH 账号在 `configs/ssh.local.json`，参考 [模板](configs/ssh.example.json)。该文件可保存密码，已被 Git 忽略。使用 SSH 的工作台时，配置已保存的密码或可直接使用的 SSH 密钥。远端须安装相机 SDK 和依赖，并在远端工程目录准备对应的配置及输入文件。SSH 主机公钥须加入 `known_hosts`。

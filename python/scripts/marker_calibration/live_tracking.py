@@ -59,12 +59,15 @@ class LiveTracking:
             self.ekf = PoseEKF(load_mount(imu_mount, geometry))
             self.imu = ImuState("rion_imu406")
 
+    def reset(self):
+        self.tracker.reset()
+        if self.ekf is not None:
+            self.ekf.reset()
+
     def overlay(self, image, preview, adapter, captured=None):
         self.tip_roi = (None, "no_pose", None)
         if self.tracking_adapter is not adapter:
-            self.tracker.reset()
-            if self.ekf is not None:
-                self.ekf.reset()
+            self.reset()
             self.tracking_adapter = adapter
         if not self.uses_yaml and self.adapter is not adapter:
             factory = adapter.metadata().get("sdk_intrinsics")

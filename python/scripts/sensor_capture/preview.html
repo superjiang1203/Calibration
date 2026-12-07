@@ -152,6 +152,7 @@ img { display: block; margin: 0 auto; max-width: 100%; max-height: 75vh; }
         <div class="toolbar-group" role="group" aria-label="图像与录像">
             <button id="save" class="primary" aria-keyshortcuts="Space" disabled><span>采集一组</span><kbd aria-hidden="true">Space</kbd></button>
             <button id="video" hidden disabled>开始录像</button>
+            <button id="tracking" hidden disabled aria-pressed="false">靶标追踪</button>
         </div>
         <div class="toolbar-group" role="group" aria-label="采集会话">
             <button id="pause" hidden>保存进度并暂停</button>
@@ -195,6 +196,8 @@ const cameraImages = new Map();
 const info = document.querySelector('#status');
 const save = document.querySelector('#save');
 const video = document.querySelector('#video');
+const tracking = document.querySelector('#tracking');
+let trackingEnabled = false;
 let videoRecording = false;
 const previousGroup = document.querySelector('#previousGroup');
 const nextGroup = document.querySelector('#nextGroup');
@@ -224,7 +227,7 @@ const inputs = new Map();
 const settingFeedback = document.querySelector('#settingFeedback');
 const settingLocked = () => settingLocal || settingRemote;
 function disableCameraActions() {
-    for (const button of [save, video, previousGroup, nextGroup, trainSplit, validationSplit, finish,
+    for (const button of [save, video, tracking, previousGroup, nextGroup, trainSplit, validationSplit, finish,
             connect, disconnect, ...document.querySelectorAll('#devices button')]) {
         button.disabled = true;
     }
@@ -261,6 +264,7 @@ async function control(action, payload) {
             return;
         }
         if (!response.ok) throw new Error('HTTP ' + response.status);
+        if (action.startsWith('tracking/')) return;
         if (action.startsWith('video/')) {
             info.textContent = action === 'video/start' ? '正在开启录像…' : '正在保存 MP4…';
             return;
@@ -285,6 +289,7 @@ async function control(action, payload) {
 }
 save.onclick = () => control('save');
 video.onclick = () => control(videoRecording ? 'video/stop' : 'video/start');
+tracking.onclick = () => control(trackingEnabled ? 'tracking/off' : 'tracking/on');
 previousGroup.onclick = () => control('group/previous');
 nextGroup.onclick = () => control('group/next');
 trainSplit.onclick = () => control('capture/split/train');
@@ -556,6 +561,12 @@ async function refresh() {
         video.textContent = videoPending ? (state.video_requested ? '正在开始录像…' : '正在保存录像…')
             : videoRecording ? '停止录像并保存 MP4' : '开始录像';
         video.disabled = videoPending || (!videoRecording && !state.can_save);
+        tracking.hidden = !state.tracking_available;
+        trackingEnabled = Boolean(state.tracking_enabled);
+        tracking.textContent = trackingEnabled ? '靶标追踪 · 开' : '靶标追踪 · 关';
+        tracking.setAttribute('aria-pressed', String(trackingEnabled));
+        tracking.disabled = videoRecording || videoPending || Boolean(state.connection_pending);
+        tracking.title = tracking.disabled ? '结束当前录像或相机操作后可切换' : '切换靶标识别与追踪';
         save.querySelector('span').textContent = state.can_pause ? '保存一张' : '采集一组';
         finish.textContent = group ? '结束采集并标定' : '结束采集';
         groupStatus.hidden = !state.group;
@@ -639,7 +650,7 @@ async function refresh() {
     } catch (error) {
         stateLabel.textContent = '暂时无法读取采集状态';
         info.textContent = error.message;
-        save.disabled = video.disabled = true;
+        save.disabled = video.disabled = tracking.disabled = true;
     } finally {
         if (!done) setTimeout(refresh, 250);
     }

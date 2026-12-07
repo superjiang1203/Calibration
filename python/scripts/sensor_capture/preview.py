@@ -33,6 +33,8 @@ class CaptureView:
         self.image_scales = {}
         self.frames = {}
         self.tip_roi_enabled = False
+        self.tracking_available = False
+        self.tracking_enabled = False
         self.tip_roi = None
         self.tip_roi_frame = (None, "no_pose", None)
         self.published = 0.0
@@ -145,6 +147,8 @@ class CaptureView:
                             preview_timing=view.preview_timing,
                             imu_alignment=view.imu_alignment,
                             tip_roi_enabled=view.tip_roi_enabled,
+                            tracking_available=view.tracking_available,
+                            tracking_enabled=view.tracking_enabled,
                             group=view.group_status,
                             capture_split=view.capture_split,
                             can_pause=view.pausable or view.group_status is not None,
@@ -185,6 +189,20 @@ class CaptureView:
                     if not view.request_capture_split(split):
                         self.send_error(409, "Capture split unavailable or capture pending")
                         return
+                    self.send_response(204)
+                    self.end_headers()
+                    return
+                if self.path in ("/tracking/on", "/tracking/off"):
+                    with view.lock:
+                        if (not view.tracking_available or view.connection_pending
+                                or view.video_requested.is_set() or view.video_writer is not None):
+                            self.send_error(409, "Tracking switch unavailable")
+                            return
+                        view.tracking_enabled = self.path == "/tracking/on"
+                        if not view.tracking_enabled:
+                            view.tip_roi = None
+                            view.tip_roi_enabled = False
+                            view.imu_alignment = None
                     self.send_response(204)
                     self.end_headers()
                     return
@@ -270,10 +288,11 @@ class CaptureView:
                     if view.video_directory is None or (self.path == "/video/start" and not view.can_save()):
                         self.send_error(409, "Video recording requires a ready camera preview")
                         return
-                    if self.path == "/video/start":
-                        view.video_requested.set()
-                    else:
-                        view.video_requested.clear()
+                    with view.lock:
+                        if self.path == "/video/start":
+                            view.video_requested.set()
+                        else:
+                            view.video_requested.clear()
                     self.send_response(204)
                     self.end_headers()
                     return
