@@ -66,9 +66,11 @@ def marker_pose_consensus(corners, geometry, camera, seed=None):
             if len(inliers) < 4:
                 continue
             rvec = cv2.Rodrigues(pose[:3, :3])[0]
+            # Match Rodrigues' column layout for both OpenCV in/out arguments.
+            tvec = pose[:3, 3:4].copy()
             try:
                 rvec, tvec = cv2.solvePnPRefineLM(
-                    points[inliers], pixels[inliers], k, d, rvec, pose[:3, 3].copy(),
+                    points[inliers], pixels[inliers], k, d, rvec, tvec,
                 )
             except cv2.error:
                 continue
