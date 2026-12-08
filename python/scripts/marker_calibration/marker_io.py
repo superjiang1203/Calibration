@@ -18,11 +18,8 @@ from ..workflow.config import PROJECT_ROOT, validate_sensor_profile
 DEFAULT_CONFIG = PROJECT_ROOT / 'configs' / 'markers' / 'double_cube_82_90.json'
 DEFAULT_OPTIONS = {
     'min_views': 15, 'min_group_views': 10, 'min_groups': 5, 'min_marker_views': 5, 'min_pair_views': 3,
-    'max_pnp_rmse_px': 3.0, 'max_board_pnp_rmse_px': 0.5,
-    'vote_translation_ratio': 0.5, 'vote_rotation_deg': 25.0,
-    'loss_scale_px': 1.0, 'max_observation_rmse_px': 2.0,
+    'max_board_pnp_rmse_px': 0.5, 'max_observation_rmse_px': 2.0,
     'max_validation_rmse_px': 3.0, 'max_outlier_fraction': 0.2,
-    'min_length_ratio': 0.7, 'max_length_ratio': 1.3,
     'min_view_angle_deg': 10.0, 'max_nfev': 500,
 }
 
@@ -48,50 +45,36 @@ def load_config(path):
         None if config['sensor']['sensor_type'] == 'vcamera' else resolve_config_path('camera_parameters')
     )
     marker = config['marker']
-    if set(marker) - {'dictionary', 'expected_count', 'ids', 'reference_marker_id', 'reference_marker_length_mm', 'length_source', 'geometry_model', 'checkerboard', 'capture_groups', 'capture_layers', 'capture_side_ring'}:
+    if set(marker) - {'dictionary', 'expected_count', 'ids', 'reference_marker_id', 'length_source', 'geometry_model', 'checkerboard', 'capture_groups', 'capture_layers', 'capture_side_ring'}:
         raise ValueError('Unknown marker settings')
-    model = marker.setdefault('geometry_model', 'square')
-    if model not in ('square', 'rectangle'):
-        raise ValueError('marker.geometry_model must be square or rectangle')
+    if marker.setdefault('geometry_model', 'square') != 'square':
+        raise ValueError('Use the default square model or supply measured edges through the calibration workflow')
     board = marker.get('checkerboard')
-    if board is not None:
-        if not isinstance(board, dict) or set(board) != {'pattern_cols', 'pattern_rows', 'square_size_mm'}:
-            raise ValueError('Checkerboard requires pattern_cols, pattern_rows and square_size_mm')
-        if any(type(board[key]) is not int or board[key] < 3 for key in ('pattern_cols', 'pattern_rows')):
-            raise ValueError('Checkerboard pattern must have at least 3 x 3 inner corners')
-        spacing = board['square_size_mm']
-        if type(spacing) not in (int, float) or not np.isfinite(spacing) or spacing <= 0:
-            raise ValueError('Checkerboard square_size_mm must be positive and finite')
-        if marker.get('reference_marker_length_mm') is not None:
-            raise ValueError('Checkerboard scale requires reference_marker_length_mm to be null')
-        marker['length_source'] = f'checkerboard_{spacing:g}_mm'
-        model = marker['geometry_model'] = 'square'
+    if not isinstance(board, dict) or set(board) != {'pattern_cols', 'pattern_rows', 'square_size_mm'}:
+        raise ValueError('Marker geometry calibration requires a checkerboard with pattern_cols, pattern_rows and square_size_mm')
+    if any(type(board[key]) is not int or board[key] < 3 for key in ('pattern_cols', 'pattern_rows')):
+        raise ValueError('Checkerboard pattern must have at least 3 x 3 inner corners')
+    spacing = board['square_size_mm']
+    if type(spacing) not in (int, float) or not np.isfinite(spacing) or spacing <= 0:
+        raise ValueError('Checkerboard square_size_mm must be positive and finite')
+    marker['length_source'] = f'checkerboard_{spacing:g}_mm'
     count = marker.get('expected_count')
     if type(count) is not int or count < 1:
         raise ValueError('marker.expected_count must be a positive integer')
-    length = marker.get('reference_marker_length_mm')
-    if not ((board is not None or model == 'rectangle') and length is None):
-        if isinstance(length, bool) or not isinstance(length, (int, float)) or not np.isfinite(length) or length <= 0:
-            raise ValueError('reference_marker_length_mm must be a positive known length')
     dictionary = getattr(cv2.aruco, marker['dictionary'], None)
     if dictionary is None:
         raise ValueError('Unsupported ArUco dictionary')
     dictionary_size = len(cv2.aruco.getPredefinedDictionary(dictionary).bytesList)
     ids = marker.get('ids')
-    if board is not None and ids is None:
-        raise ValueError('Guided checkerboard capture requires an explicit marker.ids list')
     if count > dictionary_size:
         raise ValueError('marker.expected_count exceeds dictionary size')
-    if ids is not None and (not isinstance(ids, list) or len(ids) != count or
-                            any(type(mid) is not int or not 0 <= mid < dictionary_size for mid in ids) or
-                            len(set(ids)) != count):
-        raise ValueError(f'marker.ids must be null (discover) or {count} unique dictionary IDs')
+    if (not isinstance(ids, list) or len(ids) != count or
+            any(type(mid) is not int or not 0 <= mid < dictionary_size for mid in ids) or
+            len(set(ids)) != count):
+        raise ValueError(f'marker.ids must contain {count} unique dictionary IDs')
     reference = marker.get('reference_marker_id')
-    if reference is not None and (type(reference) is not int or not 0 <= reference < dictionary_size or
-                                  (ids is not None and reference not in ids)):
+    if type(reference) is not int or reference not in ids:
         raise ValueError('Invalid reference_marker_id')
-    if reference is None and (model == 'rectangle' or count != 9):
-        raise ValueError('Set marker.reference_marker_id explicitly for this target')
     options = config.get('calibration', {})
     if not isinstance(options, dict) or set(options) - (set(DEFAULT_OPTIONS) | {'validation_stride'}):
         raise ValueError('Unknown marker calibration options')
@@ -109,7 +92,7 @@ def load_config(path):
     groups = marker.get('capture_groups')
     layers = marker.get('capture_layers')
     if layers is not None:
-        if (board is None or groups is not None or options['min_groups'] != 5
+        if (groups is not None or options['min_groups'] != 5
                 or not isinstance(layers, list) or len(layers) != 2
                 or any(not isinstance(layer, list) or len(layer) != 4
                        or any(type(mid) is not int for mid in layer) for layer in layers)
@@ -122,15 +105,15 @@ def load_config(path):
                              or ring[::2] != layers[0] or set(ring[1::2]) != set(layers[1])):
         raise ValueError('marker.capture_side_ring must alternate upper and lower IDs in physical order, starting at the first upper ID')
     if groups is not None:
-        if (board is None or not isinstance(groups, list) or len(groups) != options['min_groups']
+        if (not isinstance(groups, list) or len(groups) != options['min_groups']
                 or any(not isinstance(group, list) or len(group) < 2
                        or any(type(mid) is not int or mid not in ids for mid in group)
                        or len(set(group)) != len(group) for group in groups)):
             raise ValueError('Invalid marker.capture_groups')
         if reference not in groups[0] or set().union(*map(set, groups)) != set(ids):
             raise ValueError('Capture plan needs the reference in group 1 and full ID coverage')
-    if not 0 < options['min_length_ratio'] < 1 < options['max_length_ratio'] or options['max_outlier_fraction'] >= 0.5:
-        raise ValueError('Invalid length bounds or outlier fraction')
+    if options['max_outlier_fraction'] >= 0.5:
+        raise ValueError('Invalid outlier fraction')
     output = config['output']
     if set(output) - {'filename', 'instrument', 'tip_offset'}:
         raise ValueError('Unknown output settings')
@@ -323,19 +306,7 @@ def detect_session(session, config, camera, preview_dir=None):
             preview = cv2.resize(preview, None, fx=factor, fy=factor)
             write_image(preview_dir / (path.stem + '.png'), preview)
         print(f'{path.name}: IDs={sorted(corners)}', flush=True)
-    training_counts = Counter(mid for view in views if view.get('split', 'train') == 'train'
-                              for mid in view['corners'])
     ids = config['marker']['ids']
-    discovered = sorted(mid for mid, count in training_counts.items()
-                        if count >= config['calibration']['min_marker_views'])
-    if ids is None:
-        ids = discovered
-    count = config['marker']['expected_count']
-    if len(ids) != count:
-        raise ValueError(f'Expected {count} reliably observed IDs; found {ids}. Capture missing faces or configure marker.ids.')
-    missing = set(ids) - set(discovered)
-    if missing and not config['marker'].get('checkerboard'):
-        raise ValueError(f'Markers lack observations: {sorted(missing)}')
     selected = []
     for view in views:
         corners = {mid: points for mid, points in view['corners'].items() if mid in ids}
@@ -368,8 +339,7 @@ def marker_edge_lengths(geometry):
 
 
 def save_geometry(path, geometry, reference, config, *,
-                  optimization_method='pnp_voting_independent_square_ba',
-                  reference_marker_length_fixed=True):
+                  optimization_method, reference_marker_length_fixed=False):
     document = {'schema_version': 1, 'instrument': dict(config['output']['instrument']),
                 'marker_positions': {mid: [FlowSequence(float(v) for v in point) for point in geometry[mid]] for mid in sorted(geometry)},
                 'tip_offset': FlowSequence(config['output']['tip_offset']),
@@ -379,8 +349,6 @@ def save_geometry(path, geometry, reference, config, *,
                 'scale_source': config['marker']['length_source'],
                 'reference_marker_length_fixed': bool(reference_marker_length_fixed),
                 'tip_offset_source': 'configured_not_calibrated'}
-    if config['marker'].get('geometry_model') == 'rectangle' and optimization_method == 'pnp_voting_independent_rectangle_ba':
-        document['reference_marker_width_mm'] = float(config['marker']['reference_marker_length_mm'])
     temporary = path.with_name(f'.{path.stem}.{uuid.uuid4().hex}{path.suffix}')
     try:
         temporary.write_text(yaml.dump(document, Dumper=GeometryDumper, allow_unicode=True, sort_keys=False), encoding='utf-8')

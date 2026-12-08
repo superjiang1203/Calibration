@@ -68,13 +68,7 @@ def quality_summary(report, session, dropped, rejected):
               for name, values in sorted(errors.items())]
     all_errors = [value for values in errors.values() for value in values]
     dropped = dropped + report.get('dropped_frames', [])
-    dropped += [{'image': name, 'split': 'train', 'reason': 'failed_pose_initialization'}
-                for name in report.get('failed_training_initialization', [])]
     rejected = rejected + report.get('rejected_markers', []) + report.get('validation_skips', [])
-    if report.get('outliers_removed'):
-        rejected += [{'image': row['image'], 'split': 'train', 'id': row['marker_id'],
-                      'reason': 'marker_outlier', 'rms_px': row['rmse_px']}
-                     for row in report['outlier_candidates']]
     failed = [key for key, value in report['checks'].items() if value is False]
     if any(row.get('split') == 'test' for row in dropped) and 'validation_complete' not in failed:
         failed.append('validation_complete')
@@ -109,22 +103,18 @@ def main(argv=None):
         select_capture_camera(config, args.camera, args.camera_intrinsics)
         marker = config['marker']
         model = marker['geometry_model']
-        length = marker.get('reference_marker_length_mm')
-        board = marker.get('checkerboard')
         measured = None
         if args.marker_edges:
-            if not board or args.command not in ('run', 'calibrate'):
+            if args.command not in ('run', 'calibrate'):
                 raise ValueError('实测四边 BA 用于带棋盘格尺度的 Marker 标定。')
             measured = load_measured_edges(session_path(args.marker_edges), marker['ids'])
-        if length is None and board is None and args.command in ('run', 'calibrate'):
-            raise ValueError('Set marker.reference_marker_length_mm to the measured decoded width of the reference marker before calibration')
         if args.command in ('run', 'capture'):
             from .marker_session import capture_session
 
             session = session_path(args.session) if args.session is not None else timestamp_directory(PROJECT_ROOT / 'data', create=False)
             camera_path = session / 'camera_params.yml' if args.session is not None else config['camera_parameters']
             camera = load_camera(camera_path) if camera_path and (config['camera_parameters'] is not None or camera_path.is_file()) else None
-            if board and marker.get('capture_groups'):
+            if marker.get('capture_groups'):
                 print(f'候选组顺序：{marker["capture_groups"]}。同一组内保持棋盘与靶标的相对位置固定。'
                       '空格采样，P 上一组，N 下一组，S 暂停，Q 结束。', flush=True)
             print(f'Rotate and tilt the target; cover all {marker["expected_count"]} IDs with overlapping views. SPACE saves; Q/ESC finishes.', flush=True)
@@ -149,7 +139,7 @@ def main(argv=None):
                 camera_path = session / 'camera_params.yml'
                 if metadata.get('marker', {}).get('dictionary') != config['marker']['dictionary']:
                     raise ValueError('Configured dictionary differs from the captured marker dictionary')
-                if board and 'capture_group' in metadata and (
+                if 'capture_group' in metadata and (
                         (args.command == 'run' and config.get('_capture_paused')) or
                         (args.command != 'detect' and not metadata.get('capture_complete'))):
                     if args.command == 'run':
@@ -177,18 +167,11 @@ def main(argv=None):
         print(f'Detected target IDs: {ids}', flush=True)
         if args.command == 'detect':
             return 0
-        if board:
-            from .checkerboard_geometry import calibrate_board_geometry
+        from .checkerboard_geometry import calibrate_board_geometry
 
-            geometry, _, reference, report = calibrate_board_geometry(
-                views, ids, marker, camera, config['calibration'], measured)
-            method = 'checkerboard_joint_measured_edges_ba' if measured is not None else 'checkerboard_joint_square_ba'
-        else:
-            from .geometry import calibrate
-
-            geometry, _, reference, report = calibrate(
-                views, ids, marker['reference_marker_id'], length, camera, config['calibration'], model=model)
-            method = f'pnp_voting_independent_{model}_ba'
+        geometry, _, reference, report = calibrate_board_geometry(
+            views, ids, marker, camera, config['calibration'], measured)
+        method = 'checkerboard_joint_measured_edges_ba' if measured is not None else 'checkerboard_joint_square_ba'
         edges = marker_edge_lengths(geometry)
         summary = quality_summary(report, session, dropped, rejected)
         write_json(output / 'marker_calibration_quality.json', summary)
@@ -197,37 +180,33 @@ def main(argv=None):
         validation = summary['validation']
         if worst := validation['worst_image']:
             print(f'验证总 RMS {validation["rms_px"]:.3f} px；最差图片 {worst["image"]}，RMS {worst["rms_px"]:.3f} px。', flush=True)
-        if board:
-            minimum = report['minimum_export_training_images_per_id']
-            accepted_counts = report['valid_training_images_per_id']
-            insufficient = dict(report.get('supplement_ids', {}))
-            insufficient.update({mid: count for mid, count in accepted_counts.items() if count < minimum})
-            if report['export_allowed']:
-                insufficient.update({mid: accepted_counts.get(mid, 0) for mid in ids if mid not in geometry})
-            if insufficient:
-                missing = {mid: max(1, minimum - count) for mid, count in insufficient.items()}
-                if metadata and metadata.get('calibration_type') == 'marker_geometry':
-                    metadata['capture_supplement'] = {
-                        'minimum': minimum, 'accepted_counts': accepted_counts,
-                        'missing_counts': missing, 'saved_views': len(metadata['saved_views']),
-                        'disconnected_ids': report.get('disconnected_ids', []),
-                        'open_group_on_resume': True,
-                    }
-                    metadata['calibration_complete'] = False
-                    metadata['capture_complete'] = False
-                    write_json(metadata_path, metadata)
-                print('CALIBRATION_MARKER_SUPPLEMENT=' + json.dumps({'missing_counts': missing}), flush=True)
-                print(f'有效训练图目标为每个 ID 至少 {minimum} 张。请续拍补齐：{missing}。', file=sys.stderr, flush=True)
-                return 1
-            if not summary['passed']:
-                print('几何文件可导出。诊断检查结果见 marker_calibration_quality.json。', flush=True)
-        elif not summary['passed']:
-            print('Calibration checks failed; quality report saved. No geometry YAML written.', file=sys.stderr)
+        minimum = report['minimum_export_training_images_per_id']
+        accepted_counts = report['valid_training_images_per_id']
+        insufficient = dict(report.get('supplement_ids', {}))
+        insufficient.update({mid: count for mid, count in accepted_counts.items() if count < minimum})
+        if report['export_allowed']:
+            insufficient.update({mid: accepted_counts.get(mid, 0) for mid in ids if mid not in geometry})
+        if insufficient:
+            missing = {mid: max(1, minimum - count) for mid, count in insufficient.items()}
+            if metadata and metadata.get('calibration_type') == 'marker_geometry':
+                metadata['capture_supplement'] = {
+                    'minimum': minimum, 'accepted_counts': accepted_counts,
+                    'missing_counts': missing, 'saved_views': len(metadata['saved_views']),
+                    'disconnected_ids': report.get('disconnected_ids', []),
+                    'open_group_on_resume': True,
+                }
+                metadata['calibration_complete'] = False
+                metadata['capture_complete'] = False
+                write_json(metadata_path, metadata)
+            print('CALIBRATION_MARKER_SUPPLEMENT=' + json.dumps({'missing_counts': missing}), flush=True)
+            print(f'有效训练图目标为每个 ID 至少 {minimum} 张。请续拍补齐：{missing}。', file=sys.stderr, flush=True)
             return 1
+        if not summary['passed']:
+            print('几何文件可导出。诊断检查结果见 marker_calibration_quality.json。', flush=True)
         destination = output / config['output']['filename']
         save_geometry(destination, geometry, reference, config,
                       optimization_method=method,
-                      reference_marker_length_fixed=board is None and model == 'square')
+                      reference_marker_length_fixed=False)
         if metadata and metadata.get('calibration_type') == 'marker_geometry':
             metadata['calibration_complete'] = True
             metadata.pop('capture_supplement', None)

@@ -58,7 +58,7 @@ Marker 页默认使用 [double_cube_82_90.json](configs/markers/double_cube_82_9
 
 离线标定会重检原图。棋盘必须完整可见，所有棋盘角点的重投影 RMS 必须 **≤ 0.5 px**，标定组在联合 BA 后也会复查。根据当前几何逐帧做 PnP-RANSAC 并用内点精化，若有 ID 的四角 RMS 达到 **0.5 px**，则试删候选并重新求位姿。少于两个合格码的帧移出训练。用筛选后的数据重跑 BA，直到没有更多观测被剔除。
 
-BA 用棋盘 RANSAC 内点定毫米尺度，配置指定的参考码定义靶标坐标系。每个 ID 须有几何结果和至少 **10 张有效标定图**才能导出 YAML。若覆盖不足，报告会列出需补拍的 ID，继续采集时会为缺码新开一组。独立验证使用固定几何做留一码重投影检查。`marker_calibration_quality.json` 记录剔除的图片和码、验证整体与逐图 RMS，并标出误差最大的图片。几何 YAML 的 `marker_positions` 保存四角。新会话使用配置指定的 Galaxy 内参，续采和重新标定读取会话内的副本。
+几何标定必须配置棋盘格。BA 用棋盘 RANSAC 内点定毫米尺度，配置指定的参考码定义靶标坐标系。每个 ID 须有几何结果和至少 **10 张有效标定图**才能导出 YAML。若覆盖不足，报告会列出需补拍的 ID，继续采集时会为缺码新开一组。独立验证使用固定几何做留一码重投影检查。`marker_calibration_quality.json` 记录剔除的图片和码、验证整体与逐图 RMS，并标出误差最大的图片。几何 YAML 的 `marker_positions` 保存四角。新会话使用配置指定的 Galaxy 内参，续采和重新标定读取会话内的副本。
 
 Galaxy 灰度和 Vcamera RGB 预览支持加载 Marker 几何 YAML。填写执行主机上的路径再打开预览，画面会叠加定位到的码框和 ID。Galaxy 需填写对应分辨率的内参 YAML，Vcamera RGB 从 SDK 读取内参。加载末端标定生成的几何 YAML 后，画面还会显示尖端十字和相机坐标系下的 XYZ（mm）。
 

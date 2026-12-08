@@ -496,9 +496,8 @@ def _capture_session(config, session, camera, resume, view):
     if config['marker'].get('checkerboard'):
         saved_marker = metadata['marker']
         current_marker = config['marker']
-        plan_keys = {'capture_groups', 'capture_layers', 'capture_side_ring', 'geometry_model'}
-        if resume and ({key: value for key, value in saved_marker.items() if key not in plan_keys} !=
-                       {key: value for key, value in current_marker.items() if key not in plan_keys}):
+        capture_keys = ('dictionary', 'expected_count', 'ids', 'reference_marker_id', 'checkerboard')
+        if resume and any(saved_marker.get(key) != current_marker.get(key) for key in capture_keys):
             raise ValueError('Resume requires the same marker and checkerboard settings')
         if resume and 'capture_group' not in metadata:
             raise ValueError('Resume requires an existing grouped capture with the same marker and checkerboard settings')
