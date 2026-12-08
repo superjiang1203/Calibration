@@ -119,6 +119,7 @@ def main(argv=None):
             print('CALIBRATION_MARKER_PHASE=solve', flush=True)
         camera = load_camera(camera_path)
         output = timestamp_directory(PROJECT_ROOT / 'output')
+        (output / 'camera_intrinsics.yml').write_bytes(camera_path.read_bytes())
         write_json(output / 'marker_workflow.json', {
             'config': str(config['_config_path']), 'session': str(session),
             'camera_parameters': str(camera_path), 'marker': config['marker'],

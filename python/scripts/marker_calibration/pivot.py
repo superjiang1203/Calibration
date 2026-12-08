@@ -368,6 +368,7 @@ def main(argv=None):
             "median_rms_px": float(np.median(values)) if values else None,
         }
     args.output.mkdir(parents=True, exist_ok=False)
+    (args.output / "camera_intrinsics.yml").write_bytes(args.intrinsics.read_bytes())
     diagnostic_path = args.output / "pivot_geometry_diagnostics.json"
     diagnostic_path.write_text(json.dumps({
         "geometry": str(args.geometry), "session": str(args.session) if args.session else None,

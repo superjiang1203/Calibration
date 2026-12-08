@@ -245,7 +245,22 @@ class MountSession:
 
     def _save(self):
         if self.report_path is not None and (self.samples or self.attempts):
+            from ..sensor_capture.vcamera import write_factory_intrinsics
+
             self.report_path.parent.mkdir(parents=True, exist_ok=True)
+            keys = ("image_size", "camera_matrix", "distortion_coefficients")
+            cameras = {}
+            for attempt in self.attempts:
+                for frame in attempt.get("frames", ()):
+                    vision = frame.get("vision") or {}
+                    if all(key in vision for key in keys):
+                        intrinsics = {key: vision[key] for key in keys}
+                        cameras.setdefault(json.dumps(intrinsics), intrinsics)
+            for index, intrinsics in enumerate(cameras.values(), 1):
+                name = "camera_intrinsics.yml" if index == 1 else f"camera_intrinsics_{index}.yml"
+                path = self.report_path.parent / name
+                if not path.exists():
+                    write_factory_intrinsics(intrinsics, path)
             with self.report_path.with_suffix(".tmp").open("w", encoding="utf-8") as output:
                 json.dump(self._report(), output, ensure_ascii=False, allow_nan=False)
             self.report_path.with_suffix(".tmp").replace(self.report_path)

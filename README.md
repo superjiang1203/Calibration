@@ -76,6 +76,8 @@ Galaxy 灰度和 Vcamera RGB 预览也可点击「开始录像」。录像保存
 
 ## 配置和结果
 
+内参和双目标定会按相机导出 `sensor_<label>_intrinsics.yml`。靶标几何、竖轴定位和 IMU 安装标定的结果目录会同时保存本次使用的 `camera_intrinsics.yml`，其中包含分辨率、相机矩阵和畸变参数。
+
 Galaxy 或 Vcamera 预览配置了 Marker 识别后，可用画面上方的「靶标追踪」按钮暂停识别和叠加，继续调节曝光和增益。重新开启后从当前画面重新捕获靶标。录像期间开关锁定，以保持视频画面尺寸一致。
 
 - 工作台各页签使用的配置在 [configs/studio.json](configs/studio.json)。传 `studio --config 路径` 可切换整套预设。
