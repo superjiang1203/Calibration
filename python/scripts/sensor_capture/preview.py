@@ -158,6 +158,7 @@ class CaptureView:
                             devices=dict(view.device_states),
                             can_save=view.can_save(),
                             settings_pending=view.settings_pending,
+                            connection_pending=view.connection_pending,
                             camera_active=view.connection_pending or (
                                 any(value in ("connected", "connecting", "disconnecting") for value in view.device_states.values())
                                 if view.device_states else view.state in ("connected", "connecting", "disconnecting")

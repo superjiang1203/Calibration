@@ -6,7 +6,7 @@ import yaml
 
 from ..imu_calibration.alignment import load_mount
 from ..imu_calibration.attitude import ImuState
-from .marker_io import create_detector, detection_gray, load_camera, refine_marker_corners
+from .marker_io import create_detector, load_camera, refine_marker_corners
 from ..sensor_intrinsics.detection import prepare_gray8
 from .navigation_tracking import NavigationTracking
 from .pose_ekf import PoseEKF
@@ -26,7 +26,17 @@ class LiveMarkerDetection:
         gray = prepare_gray8(image)
         search_scale = min(1.0, 2048 / max(gray.shape))
         search = cv2.resize(gray, None, fx=search_scale, fy=search_scale) if search_scale < 1 else gray
-        corners, ids, _ = self.detector.detectMarkers(detection_gray(search))
+        # Reproduce the linear 99th percentile without partitioning a copy of the image.
+        counts = cv2.calcHist([search], [0], None, [256], [0, 256]).ravel()
+        rank = 0.99 * (search.size - 1)
+        lower = int(rank)
+        lo, hi = np.searchsorted(counts.cumsum(), [lower + 1, int(np.ceil(rank)) + 1])
+        high = lo + (rank - lower) * (hi - lo)
+        if 0 < high < 160:
+            search = cv2.convertScaleAbs(search, alpha=min(4.0, 220.0 / high))
+        if search_scale < 1 and image.ndim == 2:
+            search = cv2.GaussianBlur(search, (3, 3), 0.5)
+        corners, ids, _ = self.detector.detectMarkers(search)
         display = cv2.cvtColor(preview, cv2.COLOR_GRAY2BGR) if preview.ndim == 2 else preview.copy()
         if ids is not None:
             points = refine_marker_corners(gray, dict(enumerate(corner / search_scale for corner in corners)))
@@ -68,11 +78,7 @@ class LiveTracking:
         if self.ekf is not None:
             self.ekf.reset()
 
-    def overlay(self, image, preview, adapter, captured=None):
-        self.tip_roi = (None, "no_pose", None)
-        if self.tracking_adapter is not adapter:
-            self.reset()
-            self.tracking_adapter = adapter
+    def configure_camera(self, adapter):
         if not self.uses_yaml and self.adapter is not adapter:
             factory = adapter.metadata().get("sdk_intrinsics")
             if not factory:
@@ -83,6 +89,13 @@ class LiveTracking:
                 "image_size": factory["image_size"],
             }
             self.adapter = adapter
+
+    def overlay(self, image, preview, adapter, captured=None):
+        self.tip_roi = (None, "no_pose", None)
+        if self.tracking_adapter is not adapter:
+            self.reset()
+            self.tracking_adapter = adapter
+        self.configure_camera(adapter)
         if list(image.shape[1::-1]) != list(self.camera["image_size"]):
             raise ValueError("Live image size differs from the tracking intrinsics.")
         display = cv2.cvtColor(preview, cv2.COLOR_GRAY2BGR) if preview.ndim == 2 else preview

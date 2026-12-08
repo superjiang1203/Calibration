@@ -639,11 +639,13 @@ async function refresh() {
             const metric = (value, unit) => value == null ? '—' : value.toFixed(1) + ' ' + unit;
             const readings = [
                 '取帧频率 ' + metric(timing.acquisition_fps, 'fps'),
+                '处理帧率 ' + metric(timing.processing_fps, 'fps'),
                 '浏览器显示 ' + metric(displayed, 'fps'),
                 '追踪耗时 ' + metric(timing.tracking_ms, 'ms'),
                 '取帧后至预览就绪 ' + metric(timing.processing_ms, 'ms'),
             ];
             if (timing.imu_hz != null) readings.push('IMU 采样 ' + metric(timing.imu_hz, 'Hz'));
+            if (timing.skipped_frames > 0) readings.push('已跳过旧帧 ' + timing.skipped_frames);
             previewTiming.textContent = readings.join(' · ');
         }
         if (settingLocked()) disableCameraActions();

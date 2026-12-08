@@ -3,6 +3,7 @@
 from pathlib import Path
 import time
 from collections import deque
+from contextlib import nullcontext
 from threading import Event, Thread
 
 import cv2
@@ -12,6 +13,7 @@ from ..session_storage import sensor_image_directories, utc_now_iso, write_image
 from ..sensor_capture.orbbec import OrbbecIRSource
 from ..sensor_capture.sources import read_sources
 from ..sensor_capture.preview import CaptureView
+from ..sensor_capture.preview_frames import PreviewFrames, update_rate
 from .detection import create_object_points, detect_checkerboard_realtime, draw_subpixel_corners, prepare_gray8, preview_image
 
 
@@ -80,6 +82,10 @@ def _capture_session(config, session_path, view):
     tracking_error = None
     arrivals = deque()
     preview_only = config['mode'] == 'camera_preview'
+    threaded_preview = view.web and preview_only and len(labels) == 1
+    reader = None
+    sequence = skipped = 0
+    last_frame = None
     if not preview_only:
         metadata.update(capture_split='train', saved_views=[])
         view.capture_split = dict(split='train', train_images=0, validation_images=0)
@@ -110,16 +116,44 @@ def _capture_session(config, session_path, view):
             if view.finish.is_set():
                 break
             apply_capture_split()
-            if not view.prepare_sources(adapters, groups):
+            if reader is not None and not view.requests.empty():
+                reader.close()
+                reader = None
+            if reader is None and not view.prepare_sources(adapters, groups):
                 arrivals.clear()
                 view.preview_timing = None
                 view.imu_alignment = None
                 time.sleep(0.05)
                 continue
-            images, timestamps, synchronized = read_sources(
-                adapters, settings['timeout_ms'], on_error=on_read_error if view.web else None)
+            acquisition_fps = None
+            if threaded_preview:
+                adapter, group = adapters[0]
+                if reader is None:
+                    reader = PreviewFrames(adapter, settings['timeout_ms'])
+                    sequence = skipped = 0
+                    last_frame = time.monotonic()
+                    arrivals.clear()
+                try:
+                    frame = reader.take(sequence)
+                except Exception as error:
+                    on_read_error(adapter, group, error)
+                    reader.close()
+                    reader = frame = None
+                images, timestamps, synchronized = {}, {}, False
+                if frame is not None:
+                    current, image, last_frame, acquisition_fps = frame
+                    skipped += current - sequence - 1
+                    sequence = current
+                    images[labels[0]] = image
+                    timestamps[labels[0]] = int(last_frame * 1e6)
+                elif not failed and time.monotonic() - last_frame < max(0.5, settings['timeout_ms'] / 1000):
+                    continue
+            else:
+                images, timestamps, synchronized = read_sources(
+                    adapters, settings['timeout_ms'], on_error=on_read_error if view.web else None)
             view.tip_roi = None
             received = time.monotonic()
+            processing_started = time.perf_counter()
             if not images:
                 arrivals.clear()
                 view.preview_timing = None
@@ -155,13 +189,12 @@ def _capture_session(config, session_path, view):
                     preview = np.zeros((200, 480), np.uint8)
                     cv2.putText(preview, 'No frame received', (15, 60), cv2.FONT_HERSHEY_SIMPLEX, .7, 255, 2)
                 elif not pattern:
-                    arrivals.append(received)
-                    while arrivals and arrivals[0] < received - 2:
-                        arrivals.popleft()
-                    acquisition_fps = ((len(arrivals) - 1) / (arrivals[-1] - arrivals[0])
-                                       if len(arrivals) > 1 and arrivals[-1] > arrivals[0] else None)
+                    processing_fps = update_rate(arrivals, received)
+                    if not threaded_preview:
+                        acquisition_fps = processing_fps
                     display = image if image.dtype == np.uint8 else prepare_gray8(image)
-                    preview, _ = preview_image(display, settings['preview_max_width'], settings['preview_max_height'])
+                    preview, _ = preview_image(display, settings['preview_max_width'], settings['preview_max_height'],
+                                               interpolation=cv2.INTER_LINEAR if threaded_preview else cv2.INTER_AREA)
                     tracking_ms = None
                     tip_roi = None
                     enabled = view.tracking_enabled
@@ -171,8 +204,11 @@ def _capture_session(config, session_path, view):
                             reset()
                         tracking_active = enabled
                     if enabled:
-                        tracking_started = time.monotonic()
+                        tracking_started = time.perf_counter()
                         try:
+                            if reader is not None and not getattr(tracking, 'uses_yaml', True) and tracking.adapter is not reader.adapter:
+                                with reader.device():
+                                    tracking.configure_camera(reader.adapter)
                             if config.get('tracking_imu'):
                                 preview = tracking.overlay(image, preview, adapters[0][0], timestamps[label] / 1e6)
                             else:
@@ -180,7 +216,7 @@ def _capture_session(config, session_path, view):
                             if has_tip:
                                 tip_roi = tracking.tip_roi
                             tracking_error = None
-                            tracking_ms = (time.monotonic() - tracking_started) * 1000
+                            tracking_ms = (time.perf_counter() - tracking_started) * 1000
                         except (ValueError, KeyError, RuntimeError, cv2.error) as error:
                             if hasattr(tracking, "with_hud"):
                                 preview = tracking.with_hud(preview, ["Marker tracking unavailable; see camera log"])
@@ -197,7 +233,9 @@ def _capture_session(config, session_path, view):
                         view.imu_alignment = {'phase': ekf.status} if show_tracking and ekf is not None else None
                     view.preview_timing = {
                         'acquisition_fps': acquisition_fps, 'tracking_ms': tracking_ms,
-                        'processing_ms': (time.monotonic() - received) * 1000,
+                        'processing_fps': processing_fps,
+                        'skipped_frames': skipped if threaded_preview else None,
+                        'processing_ms': (time.perf_counter() - processing_started) * 1000,
                         'imu_hz': ekf.imu_hz if show_tracking and ekf is not None else None,
                     }
                 else:
@@ -250,7 +288,8 @@ def _capture_session(config, session_path, view):
             for adapter, group in adapters:
                 for sensor in group:
                     entry = next(item for item in metadata['sensors'] if item['label'] == sensor['label'])
-                    entry['capture_metadata'] = adapter.metadata(sensor['label']) if isinstance(adapter, OrbbecIRSource) else adapter.metadata()
+                    with reader.device() if reader is not None else nullcontext():
+                        entry['capture_metadata'] = adapter.metadata(sensor['label']) if isinstance(adapter, OrbbecIRSource) else adapter.metadata()
                 if synchronized:
                     metadata.update(adapter.sdk_pair_metadata())
             write_json(session / 'capture_metadata.json', metadata)
@@ -268,6 +307,8 @@ def _capture_session(config, session_path, view):
             if count and saved_batches >= count:
                 break
     finally:
+        if reader is not None:
+            reader.close()
         view.stop_video()
         failures = []
         for adapter, _ in reversed(adapters):

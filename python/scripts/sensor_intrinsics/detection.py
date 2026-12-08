@@ -147,7 +147,8 @@ def detect_checkerboard(
     return True, np.ascontiguousarray(refined, dtype=np.float32), "classic"
 
 
-def preview_image(gray8: np.ndarray, max_width: int, max_height: int) -> tuple[np.ndarray, float]:
+def preview_image(gray8: np.ndarray, max_width: int, max_height: int, *,
+                  interpolation=cv2.INTER_AREA) -> tuple[np.ndarray, float]:
     scale = min(1.0, max_width / gray8.shape[1], max_height / gray8.shape[0])
     if scale == 1.0:
         preview = gray8.copy()
@@ -155,7 +156,7 @@ def preview_image(gray8: np.ndarray, max_width: int, max_height: int) -> tuple[n
         preview = cv2.resize(
             gray8,
             (max(1, int(round(gray8.shape[1] * scale))), max(1, int(round(gray8.shape[0] * scale)))),
-            interpolation=cv2.INTER_AREA,
+            interpolation=interpolation,
         )
     return preview, scale
 
