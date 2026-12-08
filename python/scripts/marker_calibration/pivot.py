@@ -501,7 +501,7 @@ def main(argv=None):
         print("Exporting fitted tip_offset. Independent validation has not passed.", flush=True)
         if os.environ.get("CALIBRATION_EMBEDDED") == "1":
             print("CALIBRATION_PIVOT_PHASE=paused", flush=True)
-    for field in ("marker_length", "marker_lengths", "marker_dimensions_mm"):
+    for field in ("marker_length", "marker_lengths", "marker_dimensions_mm", "marker_edge_measurement"):
         document.pop(field, None)
     document.update(
         marker_edge_lengths_mm=marker_edge_lengths(document["marker_positions"]),
