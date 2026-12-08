@@ -163,7 +163,7 @@ def main(argv=None):
         })
         print(f'Results: {output}', flush=True)
         views, ids, dropped, rejected = detect_session(
-            session, config, camera, output / 'detections' if args.command == 'detect' else None)
+            session, config, camera, output / 'detections')
         print(f'Detected target IDs: {ids}', flush=True)
         if args.command == 'detect':
             return 0
