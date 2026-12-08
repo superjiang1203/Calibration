@@ -6,7 +6,7 @@ import yaml
 
 from ..imu_calibration.alignment import load_mount
 from ..imu_calibration.attitude import ImuState
-from .marker_io import create_detector, detection_gray, load_camera
+from .marker_io import create_detector, detection_gray, load_camera, refine_marker_corners
 from ..sensor_intrinsics.detection import prepare_gray8
 from .navigation_tracking import NavigationTracking
 from .pose_ekf import PoseEKF
@@ -23,11 +23,15 @@ class LiveMarkerDetection:
         self.detector = create_detector(dictionary)
 
     def overlay(self, image, preview, _adapter):
-        corners, ids, _ = self.detector.detectMarkers(detection_gray(image))
+        gray = prepare_gray8(image)
+        search_scale = min(1.0, 2048 / max(gray.shape))
+        search = cv2.resize(gray, None, fx=search_scale, fy=search_scale) if search_scale < 1 else gray
+        corners, ids, _ = self.detector.detectMarkers(detection_gray(search))
         display = cv2.cvtColor(preview, cv2.COLOR_GRAY2BGR) if preview.ndim == 2 else preview.copy()
         if ids is not None:
+            points = refine_marker_corners(gray, dict(enumerate(corner / search_scale for corner in corners)))
             scale = np.asarray(preview.shape[1::-1]) / np.asarray(image.shape[1::-1])
-            scaled = [(corner * scale).astype(np.float32) for corner in corners]
+            scaled = [(corner * scale).astype(np.float32).reshape(1, 4, 2) for corner in points.values()]
             cv2.aruco.drawDetectedMarkers(display, scaled, ids)
         return display
 
