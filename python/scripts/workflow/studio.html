@@ -293,6 +293,9 @@ function renderPanel() {
     byId('modeHelp').textContent = factoryMode ? 'Vcamera 使用 SDK 出厂内参。可打开 RGB 预览，或导出当前采集模式的内参 YAML。'
         : selectedCamera === 'vcamera' && (cameraOverride || useFactoryImu) ? mode.help + ' Vcamera 内参由 SDK 自动读取。' : mode.help;
     byId('modeHelp').textContent += resumeHint;
+    if (measuredEdges) {
+        byId('modeHelp').textContent += ' 实测模式求解时需要填写当前导航棒的四边长 JSON。';
+    }
     function renderField(key) {
         const [title, hint] = inputs[key];
         const label = document.createElement('label');
@@ -382,7 +385,7 @@ function renderPanel() {
         button.textContent = title;
         button.classList.toggle('primary', index === 0);
         const overrideCapture = cameraOverride && ['run', 'capture'].includes(command);
-        if (measuredEdges && ['run', 'calibrate'].includes(command)) required.push('marker_edges');
+        const requiresMeasuredEdges = measuredEdges && ['run', 'calibrate'].includes(command);
         if (overrideCapture && selectedCamera === 'galaxy') required.push('camera_intrinsics');
         if (command === 'capture' && previewEkf) {
             required.push('geometry', 'tracking_imu_mount');
@@ -390,7 +393,13 @@ function renderPanel() {
         }
         button.dataset.required = required.join(',');
         button.onclick = () => {
+            if (requiresMeasuredEdges && !values.marker.marker_edges?.trim()) {
+                actionError = '已选择固定实测四边长。请填写实测四边长 JSON 路径，或切换到四边等长。';
+                refresh();
+                return;
+            }
             const payload = {command};
+            if (requiresMeasuredEdges) payload.marker_edges = values.marker.marker_edges.trim();
             if (selectedCamera && (overrideCapture || factoryMode || imuPage)) payload.camera = selectedCamera;
             const usePreset = mode.fields.includes('preset') && command !== 'devices';
             const optional = usePreset ? ['preset'] : [];
