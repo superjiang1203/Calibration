@@ -108,6 +108,8 @@ class NavigationTracking:
 
     def track(self, image, k, d):
         try:
+            if image.ndim == 2:
+                image = cv2.GaussianBlur(image, (5, 5), 0.7)
             measured = self.detect(image)
         except cv2.error:
             self.reset()
