@@ -36,12 +36,12 @@ PREVIEW_PROFILES = {"galaxy": "configs/cameras/galaxy.json",
                     "vcamera": "configs/cameras/vcamera_color.json"}
 CAPTURE_TYPES = {"marker": "marker_geometry", "pivot": "marker_pivot"}
 CAPTURE_OPTIONS = {
-    "marker": ("preset", "camera", "camera_intrinsics"),
+    "marker": ("preset", "camera", "camera_intrinsics", "marker_edges"),
     "pivot": ("preset", "camera", "camera_intrinsics", "geometry", "pivot_imu_mount", "imu_port"),
 }
 PATH_FIELDS = {"preset", "session", "calibration_dir", "geometry", "intrinsics",
                "frame", "camera_intrinsics", "factory_output", "imu_port", "camera", "imu_source", "marker_dictionary",
-               "pivot_imu_mount", "tracking_imu_mount", "tracking_imu_mode"}
+               "pivot_imu_mount", "tracking_imu_mount", "tracking_imu_mode", "marker_edges"}
 
 
 def launch_studio_browser(url, profile):
@@ -303,7 +303,7 @@ class Studio:
     def start(self, mode, *, command=None, session=None, calibration_dir=None,
               preset=None, geometry=None, intrinsics=None, frame=None, camera=None,
               camera_intrinsics=None, factory_output=None, imu_source=None, imu_port=None, marker_dictionary=None,
-              pivot_imu_mount=None, tracking_imu_mount=None):
+              pivot_imu_mount=None, tracking_imu_mount=None, marker_edges=None):
         with self.lock:
             if self.closing:
                 raise ValueError("工作台正在退出。")
@@ -315,9 +315,11 @@ class Studio:
             if command not in COMMANDS[mode]:
                 raise ValueError("该模式不支持此操作")
             for path in (session, calibration_dir, preset, geometry, intrinsics, frame, camera_intrinsics,
-                         factory_output, imu_port, pivot_imu_mount, tracking_imu_mount):
+                         factory_output, imu_port, pivot_imu_mount, tracking_imu_mount, marker_edges):
                 if path is not None and (not isinstance(path, str) or not path.strip() or any(c in path for c in "\0\r\n")):
                     raise ValueError("请输入有效路径")
+            if marker_edges is not None and not (mode == "marker" and command in ("run", "calibrate")):
+                raise ValueError("实测边长只用于 Marker 几何求解。")
             offline = command in ("calibrate", "verify", "detect")
             if offline and not session:
                 raise ValueError("请输入已有采集会话路径")
@@ -441,6 +443,8 @@ class Studio:
                     arguments.extend(("--session", session.strip()))
                 if calibration_dir:
                     arguments.extend(("--calibration-dir", calibration_dir))
+                if marker_edges:
+                    arguments.extend(("--marker-edges", marker_edges))
                 if mode == "pivot":
                     arguments.extend(("--pivot-geometry", geometry.strip()))
                     if pivot_imu_mount:
@@ -497,6 +501,11 @@ class Studio:
                     self.recent.save_fields(mode, options)
                 except OSError as error:
                     self.logs.append(f"相机预览选项保存失败：{error}")
+            if mode == "marker" and command in ("run", "calibrate") and self.recent:
+                try:
+                    self.recent.save_fields(mode, {"marker_edges": marker_edges or ""})
+                except OSError as error:
+                    self.logs.append(f"Marker 边长选项保存失败：{error}")
             self.phase = "solve" if offline else None
             self.session, self.result = session, None
             self.capture_options = None
@@ -509,6 +518,7 @@ class Studio:
                     "geometry": geometry or "",
                     "pivot_imu_mount": pivot_imu_mount or "",
                     "imu_port": (imu_port or "auto") if pivot_imu_mount else "",
+                    "marker_edges": marker_edges or "",
                 }
                 self.capture_options = {key: options[key] for key in CAPTURE_OPTIONS[mode]}
             Thread(target=self.monitor, args=(process,), daemon=True).start()
@@ -681,7 +691,7 @@ def main(argv=None):
                     if not isinstance(options, dict) or options.keys() - {
                         "command", "session", "calibration_dir", "preset", "geometry", "intrinsics", "frame",
                         "camera", "camera_intrinsics", "factory_output", "imu_source", "imu_port", "marker_dictionary",
-                        "pivot_imu_mount", "tracking_imu_mount",
+                        "pivot_imu_mount", "tracking_imu_mount", "marker_edges",
                     }:
                         raise ValueError("任务参数无效")
                     studio.start(self.path.removeprefix("/start/"), **options)

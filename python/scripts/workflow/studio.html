@@ -176,11 +176,13 @@ const inputs = {
     imu_port: ['IMU406 串口（相机执行主机）', 'auto、COM5 或 /dev/ttyUSB0'],
     pivot_imu_mount: ['IMU 安装标定报告（执行主机，留空使用纯视觉）', 'data/…/IMU_rotation.json'],
     tracking_imu_mount: ['IMU 安装报告（执行主机）', 'data/…/IMU_rotation.json'],
+    marker_shape: ['Marker 边长模式', ''],
+    marker_edges: ['实测四边长 JSON（执行主机）', 'configs/markers/double_cube_82_90_measured_edges.json'],
     tracking_imu_mode: ['末端追踪', '']
 };
 const fieldSections = [
-    ['采集选项', ['camera', 'marker_dictionary', 'imu_source', 'imu_port', 'tracking_imu_mode']],
-    ['输入文件', ['preset', 'geometry', 'intrinsics', 'camera_intrinsics', 'pivot_imu_mount', 'tracking_imu_mount']],
+    ['采集选项', ['camera', 'marker_dictionary', 'marker_shape', 'imu_source', 'imu_port', 'tracking_imu_mode']],
+    ['输入文件', ['preset', 'geometry', 'intrinsics', 'camera_intrinsics', 'marker_edges', 'pivot_imu_mount', 'tracking_imu_mount']],
     ['会话与输出', ['session', 'calibration_dir', 'factory_output', 'frame']]
 ];
 const shortLabels = {
@@ -209,7 +211,7 @@ const modes = {
     },
     marker: {
         help: '组内保持棋盘与靶标的相对位置，移动相机取不同视角。每组按画面提示选任意两个候选码，可用 P 或 N 切换组。',
-        fields: ['camera', 'preset', 'session'], actions: [
+        fields: ['camera', 'preset', 'session', 'marker_shape', 'marker_edges'], actions: [
             ['run', '新建分组采集'], ['run', '继续采集', 'session'],
             ['calibrate', '标定已有会话', 'session'], ['detect', '检查角点', 'session']
         ]
@@ -249,6 +251,10 @@ const values = Object.fromEntries(Object.keys(modes).map(mode => [mode, {}]));
 function restoreCaptureSession(mode, next, previous) {
     if (!next || (captureSessionEdited[mode] && values[mode].session !== previous?.session)) return;
     const fields = ['session', 'preset', 'camera', 'camera_intrinsics'];
+    if (mode === 'marker' && typeof next.marker_edges === 'string') {
+        fields.push('marker_edges');
+        values[mode].marker_shape = next.marker_edges ? 'measured' : '';
+    }
     if (mode === 'pivot') fields.push('geometry', 'pivot_imu_mount', 'imu_port');
     for (const key of fields) {
         if (typeof next[key] === 'string') values[mode][key] = next[key];
@@ -268,7 +274,9 @@ function renderPanel() {
     const fields = factoryMode ? ['camera', 'preset', 'factory_output']
         : useFactoryImu ? ['camera', 'imu_source', 'geometry']
         : cameraOverride === 'galaxy' ? [...mode.fields, 'camera_intrinsics'] : mode.fields;
-    const visibleFields = imuPage && values[selected].imu_source === 'rion_imu406'
+    const measuredEdges = selected === 'marker' && values.marker.marker_shape === 'measured';
+    const visibleFields = selected === 'marker' && !measuredEdges ? fields.filter(key => key !== 'marker_edges')
+        : imuPage && values[selected].imu_source === 'rion_imu406'
         ? [...fields, 'imu_port', ...(selected === 'imu_calibration' ? ['session'] : [])]
         : directDetection ? fields.filter(key => !['geometry', 'intrinsics', 'tracking_imu_mount', 'tracking_imu_mode', 'imu_port'].includes(key))
         : previewTracking && !previewEkf ? fields.filter(key => !['tracking_imu_mount', 'imu_port'].includes(key)) : fields;
@@ -288,7 +296,7 @@ function renderPanel() {
     function renderField(key) {
         const [title, hint] = inputs[key];
         const label = document.createElement('label');
-        const isSelect = ['camera', 'imu_source', 'marker_dictionary', 'tracking_imu_mode'].includes(key);
+        const isSelect = ['camera', 'imu_source', 'marker_dictionary', 'marker_shape', 'tracking_imu_mode'].includes(key);
         const field = document.createElement(isSelect ? 'select' : 'input');
         label.className = isSelect ? 'field select-field' : 'field';
         const trackingTitle = key === 'geometry' ? 'Marker 几何或末端 YAML（执行主机，可选）'
@@ -311,6 +319,9 @@ function renderPanel() {
         } else if (key === 'imu_source') {
             field.add(new Option('ICM42670 / JY931', 'icm42670'));
             field.add(new Option('瑞芬 IMU406', 'rion_imu406'));
+        } else if (key === 'marker_shape') {
+            field.add(new Option('四边等长', ''));
+            field.add(new Option('固定实测四边长', 'measured'));
         } else if (key === 'tracking_imu_mode') {
             field.add(new Option('纯视觉', 'vision'));
             field.add(new Option('视觉 + IMU EKF', 'ekf'));
@@ -332,7 +343,7 @@ function renderPanel() {
             values[selected][key] = field.value;
             if (!isSelect) field.title = field.value || fieldTitle;
             if (captureModes.includes(selected) && key === 'session') captureSessionEdited[selected] = true;
-            if (['imu_source', 'marker_dictionary', 'tracking_imu_mode'].includes(key)) {
+            if (['imu_source', 'marker_dictionary', 'marker_shape', 'tracking_imu_mode'].includes(key)) {
                 renderPanel();
                 return;
             }
@@ -371,6 +382,7 @@ function renderPanel() {
         button.textContent = title;
         button.classList.toggle('primary', index === 0);
         const overrideCapture = cameraOverride && ['run', 'capture'].includes(command);
+        if (measuredEdges && ['run', 'calibrate'].includes(command)) required.push('marker_edges');
         if (overrideCapture && selectedCamera === 'galaxy') required.push('camera_intrinsics');
         if (command === 'capture' && previewEkf) {
             required.push('geometry', 'tracking_imu_mount');
@@ -577,6 +589,7 @@ fetch('/presets').then(response => response.json()).then(({target, presets, rece
         const preset = presets[mode];
         if (typeof preset === 'string') values[mode].preset ??= preset;
     }
+    values.marker.marker_shape ??= values.marker.marker_edges ? 'measured' : '';
     for (const mode of captureModes) restoreCaptureSession(mode, state[mode + '_resume']);
     values.imu.geometry ??= presets.imu?.geometry;
     values.imu.imu_source ??= presets.imu?.source || 'icm42670';

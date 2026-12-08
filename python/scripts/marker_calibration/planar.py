@@ -30,6 +30,44 @@ def equal_edge_shape(shape, derivatives=False):
     return (points, points[..., None]) if derivatives else points
 
 
+class MeasuredQuadrilateral:
+    """Two triangles sharing a fitted diagonal and four fixed measured edges."""
+
+    def __init__(self, top, right, bottom, left):
+        self.top, self.right, self.bottom, self.left = top, right, bottom, left
+        low = max(abs(top - right), abs(bottom - left))
+        # At each diagonal endpoint the two triangle angles must sum to < pi.
+        low = max(low, np.sqrt(max(0.0, (right**2 / top + bottom**2 / left - top - left)
+                                  / (1 / top + 1 / left))),
+                  np.sqrt(max(0.0, (top**2 / right + left**2 / bottom - right - bottom)
+                              / (1 / right + 1 / bottom))))
+        high = min(top + right, bottom + left)
+        if not low < high:
+            raise ValueError("Measured edges cannot form a quadrilateral.")
+        margin = (high - low) * 0.001
+        self.bounds = low + margin, high - margin
+        self.initial = np.clip(np.hypot(top, right), *self.bounds)
+
+    def _points(self, diagonal):
+        x = (self.top**2 + diagonal**2 - self.right**2) / (2 * self.top)
+        y = -np.sqrt(diagonal**2 - x**2)
+        along = (self.left**2 + diagonal**2 - self.bottom**2) / (2 * diagonal)
+        across = np.sqrt(self.left**2 - along**2)
+        direction = np.array([x, y]) / diagonal
+        lower_left = along * direction + across * direction[::-1] * [1, -1]
+        points = np.array([[0, 0, 0], [self.top, 0, 0], [x, y, 0], [*lower_left, 0]])
+        return points - points.mean(axis=0)
+
+    def __call__(self, shape, derivatives=False):
+        diagonal = shape[0]
+        points = self._points(diagonal)
+        if not derivatives:
+            return points
+        # Complex-step derivative of this smooth, one-variable construction.
+        jac = self._points(diagonal + 1e-20j).imag / 1e-20
+        return points, jac[..., None]
+
+
 def quad(shape, derivatives=False):
     """Center at the four-corner centroid; decoded top edge defines +X.
 
@@ -136,6 +174,7 @@ class PlanarJointProblem(b.JointProblem):
         vary_cameras,
         *,
         equal_edges=False,
+        measured_shapes=None,
     ):
         self.frames = frames
         self.tools = tools
@@ -146,6 +185,7 @@ class PlanarJointProblem(b.JointProblem):
         self.owner = {mid: tool for tool, ids in tools.items() for mid in ids}
         self.geometry0 = geometry
         self.shape_points = equal_edge_shape if equal_edges else quad
+        self.measured_shapes = measured_shapes or {}
         length_offsets = (0,) if equal_edges else (0, 2, 4)
         self.marker_slices = {}
         self.shape_slices = {}
@@ -168,10 +208,13 @@ class PlanarJointProblem(b.JointProblem):
         self.x = np.asarray(x)
         self.lower = np.full(len(x), -np.inf)
         self.upper = np.full(len(x), np.inf)
-        for section in self.shape_slices.values():
-            for offset in length_offsets:
-                self.lower[section.start + offset] = np.log(2.0)
-                self.upper[section.start + offset] = np.log(60.0)
+        for mid, section in self.shape_slices.items():
+            if mid in self.measured_shapes:
+                self.lower[section], self.upper[section] = self.measured_shapes[mid].bounds
+            else:
+                for offset in length_offsets:
+                    self.lower[section.start + offset] = np.log(2.0)
+                    self.upper[section.start + offset] = np.log(60.0)
         self.cached_x = None
         self.cached = None
 
@@ -194,7 +237,8 @@ class PlanarJointProblem(b.JointProblem):
         if self.cached_x is not None and np.array_equal(x, self.cached_x):
             return self.cached
         poses, shapes, placements, cameras = self.unpack(x)
-        local = {mid: self.shape_points(shape, True) for mid, shape in shapes.items()}
+        local = {mid: self.measured_shapes.get(mid, self.shape_points)(shape, True)
+                 for mid, shape in shapes.items()}
         world = {mid: b.transform(poses[mid], q[0]) for mid, q in local.items()}
         marker_dr = {
             mid: cv2.Rodrigues(x[s][:3])[1].reshape(3, 3, 3)

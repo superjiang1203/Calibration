@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from ..session_storage import session_path, timestamp_directory, write_json
 from ..remote import add_target_arguments, run_workflow
@@ -23,8 +24,31 @@ def build_parser():
     parser.add_argument('--session', type=Path, help='detect/calibrate 读取图像；run/capture 续采现有靶标会话')
     parser.add_argument('--camera', choices=('galaxy', 'vcamera'))
     parser.add_argument('--camera-intrinsics', type=Path)
+    parser.add_argument('--marker-edges', type=Path, help='实测四边长 JSON，单位 mm')
     add_target_arguments(parser, PROJECT_ROOT)
     return parser
+
+
+def load_measured_edges(path, ids):
+    from .planar import MeasuredQuadrilateral
+
+    document = json.loads(path.read_text(encoding='utf-8-sig'))
+    edges = document.get('marker_edge_lengths_mm') if isinstance(document, dict) else None
+    if not isinstance(edges, dict) or set(edges) != {str(mid) for mid in ids}:
+        raise ValueError('实测四边长 JSON 的 ID 必须与靶标配置完全一致。')
+    result = {}
+    for mid in ids:
+        row = edges[str(mid)]
+        if (not isinstance(row, dict) or set(row) != {'top', 'right', 'bottom', 'left'}
+                or any(type(value) not in (int, float) or not np.isfinite(value) or value <= 0
+                       for value in row.values())):
+            raise ValueError(f'ID {mid} 必须提供四个正的实测边长 top/right/bottom/left，单位 mm。')
+        try:
+            MeasuredQuadrilateral(**row)
+        except ValueError as error:
+            raise ValueError(f'ID {mid}: {error}') from error
+        result[mid] = row
+    return result
 
 
 def rectangle_failure_details(report, options):
@@ -33,7 +57,7 @@ def rectangle_failure_details(report, options):
         'validation_marker_coverage': '留出图未覆盖所有靶标码',
         'positive_depth': '有角点处于相机后方',
         'viewing_diversity': f'有靶标码的视角跨度小于 {options["min_view_angle_deg"]:g}°',
-        'dimension_bounds_inactive': '有靶标码的宽或高触及尺寸约束',
+        'dimension_bounds_inactive': '有靶标码的形状参数触及约束边界',
     }
     details = []
     for check, observations, label, key in (
@@ -73,6 +97,11 @@ def main(argv=None):
         model = marker['geometry_model']
         length = marker.get('reference_marker_length_mm')
         board = marker.get('checkerboard')
+        measured = None
+        if args.marker_edges:
+            if not board or args.command not in ('run', 'calibrate'):
+                raise ValueError('实测四边 BA 用于带棋盘格尺度的 Marker 标定。')
+            measured = load_measured_edges(session_path(args.marker_edges), marker['ids'])
         if length is None and board is None and args.command in ('run', 'calibrate'):
             raise ValueError('Set marker.reference_marker_length_mm to the measured decoded width of the reference marker before calibration')
         if args.command in ('run', 'capture'):
@@ -120,9 +149,12 @@ def main(argv=None):
         camera = load_camera(camera_path)
         output = timestamp_directory(PROJECT_ROOT / 'output')
         (output / 'camera_intrinsics.yml').write_bytes(camera_path.read_bytes())
+        if measured is not None:
+            write_json(output / 'measured_marker_edges.json', {'marker_edge_lengths_mm': measured})
         write_json(output / 'marker_workflow.json', {
             'config': str(config['_config_path']), 'session': str(session),
-            'camera_parameters': str(camera_path), 'marker': config['marker'],
+            'camera_parameters': str(camera_path),
+            'marker': dict(marker, geometry_model='measured_edges' if measured is not None else model),
             'calibration': config['calibration'], 'output': config['output'],
         })
         print(f'Results: {output}', flush=True)
@@ -131,11 +163,11 @@ def main(argv=None):
         if args.command == 'detect':
             return 0
         if board:
-            from .checkerboard_geometry import calibrate_squares
+            from .checkerboard_geometry import calibrate_board_geometry
 
-            geometry, _, reference, report = calibrate_squares(
-                views, ids, marker, camera, config['calibration'], output)
-            method = 'checkerboard_joint_square_ba'
+            geometry, _, reference, report = calibrate_board_geometry(
+                views, ids, marker, camera, config['calibration'], output, measured)
+            method = 'checkerboard_joint_measured_edges_ba' if measured is not None else 'checkerboard_joint_square_ba'
         else:
             from .geometry import calibrate
 
