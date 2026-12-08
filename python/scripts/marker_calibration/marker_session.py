@@ -130,7 +130,9 @@ class CaptureGroups:
                            for i in range(len(self.plan)))
         total_train = sum(record['split'] == 'train' for record in saved)
         next_plan = groups[self.index + 1] if self.index + 1 < len(groups) else []
-        extra = self.supplemental_plan(missing) if not next_plan and ready and missing else None
+        extra = None
+        if not next_plan and ready:
+            extra = self.supplemental_plan(missing) if missing else {'id': None, 'candidates': planned[:3]}
         return {
             'group': self.index + 1, 'images': group_images, 'minimum_images': minimum,
             'minimum_groups': len(self.plan), 'ready_groups': ready_groups, 'total_groups': len(groups),
@@ -503,7 +505,8 @@ def _capture_session(config, session, camera, resume, view):
             raise ValueError('Resume requires an existing grouped capture with the same marker and checkerboard settings')
         metadata.setdefault('capture_group', 0)
         groups = CaptureGroups(config['marker'], config['calibration'], metadata, camera)
-        if resume and current_marker.get('capture_groups') and groups.plan != current_marker['capture_groups']:
+        if (resume and not metadata.get('capture_extra_groups')
+                and current_marker.get('capture_groups') and groups.plan != current_marker['capture_groups']):
             groups.plan = current_marker['capture_groups']
             metadata['marker'] = current_marker
             metadata['capture_group'] = min(groups.index, len(groups.plan) - 1)
@@ -543,7 +546,7 @@ def _capture_session(config, session, camera, resume, view):
         metadata['capture_paused'] = False
         if groups.plan:
             view.log(f'第 {groups.index + 1} 组。每张图至少拍到同一候选组合内的两个码，每组至少 '
-                     f'{groups.options["min_group_views"]} 张。每组内保持棋盘与靶标相对位置固定。')
+                     f'{view.group_status["minimum_images"]} 张。每组内保持棋盘与靶标相对位置固定。')
         if resume:
             view.log('续拍当前组时请保持停拍时的摆位。切换组会新开一个摆位，再移动靶标。')
     frame_number = len(paths)
@@ -675,7 +678,7 @@ def _capture_session(config, session, camera, resume, view):
                     lines.append(f'Planned IDs: {status["planned_ids"]}   Still needed: {status["pending_ids"]}')
                 if status['complete']:
                     lines.append('Q/ESC: finish capture')
-                elif status['can_advance']:
+                if status['can_advance']:
                     next_ids = f' {status["next_ids"]}' if status['next_ids'] else ''
                     lines.append(f'N: next group{next_ids}, then move target')
                 elif not status['planned_ids']:
