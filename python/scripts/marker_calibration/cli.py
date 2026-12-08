@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 import cv2
@@ -51,33 +52,46 @@ def load_measured_edges(path, ids):
     return result
 
 
-def rectangle_failure_details(report, options):
-    descriptions = {
-        'solver_converged': '求解器未收敛',
-        'validation_marker_coverage': '留出图未覆盖所有靶标码',
-        'positive_depth': '有角点处于相机后方',
-        'viewing_diversity': f'有靶标码的视角跨度小于 {options["min_view_angle_deg"]:g}°',
-        'dimension_bounds_inactive': '有靶标码的形状参数触及约束边界',
+def quality_summary(report, session, dropped, rejected):
+    def relative(path):
+        path = Path(path)
+        return path.relative_to(session).as_posix() if path.is_relative_to(session) else path.as_posix()
+
+    def records(rows):
+        return [dict(row, image=relative(row['image'])) for row in rows]
+
+    observations = report['validation_observations']
+    errors = defaultdict(list)
+    for row in observations:
+        errors[relative(row['image'])].extend(row['corner_errors_px'])
+    images = [{'image': name, 'rms_px': float(np.sqrt(np.mean(np.square(values))))}
+              for name, values in sorted(errors.items())]
+    all_errors = [value for values in errors.values() for value in values]
+    dropped = dropped + report.get('dropped_frames', [])
+    dropped += [{'image': name, 'split': 'train', 'reason': 'failed_pose_initialization'}
+                for name in report.get('failed_training_initialization', [])]
+    rejected = rejected + report.get('rejected_markers', []) + report.get('validation_skips', [])
+    if report.get('outliers_removed'):
+        rejected += [{'image': row['image'], 'split': 'train', 'id': row['marker_id'],
+                      'reason': 'marker_outlier', 'rms_px': row['rmse_px']}
+                     for row in report['outlier_candidates']]
+    failed = [key for key, value in report['checks'].items() if value is False]
+    if any(row.get('split') == 'test' for row in dropped) and 'validation_complete' not in failed:
+        failed.append('validation_complete')
+    summary = {
+        'passed': not failed,
+        'failed_checks': failed,
+        'rejected_images': records(dropped),
+        'rejected_marker_observations': records(rejected),
+        'validation': {
+            'rms_px': float(np.sqrt(np.mean(np.square(all_errors)))) if all_errors else None,
+            'worst_image': max(images, key=lambda row: row['rms_px'], default=None),
+            'images': images,
+        },
     }
-    details = []
-    for check, observations, label, key in (
-        ('training_reprojection', 'training_observations', '训练码', 'max_observation_rmse_px'),
-        ('validation_reprojection', 'validation_observations', '留出码', 'max_validation_rmse_px'),
-        ('checkerboard_reprojection', 'checkerboard_observations', '棋盘格内点', 'max_observation_rmse_px'),
-    ):
-        if report['checks'][check]:
-            continue
-        records = report[observations]
-        worst = max(records, key=lambda observation: observation['rmse_px'])
-        limit = options[key]
-        count = sum(observation['rmse_px'] > limit for observation in records)
-        location = f'第 {worst["group"] + 1} 组 {Path(worst["image"]).name}'
-        if 'id' in worst:
-            location += f' ID {worst["id"]}'
-        details.append(f'{label} RMS 超限 {count}/{len(records)}，最大 {worst["rmse_px"]:.3f} px'
-                       f'（上限 {limit:g} px，{location}）')
-    details.extend(message for check, message in descriptions.items() if not report['checks'][check])
-    return '。'.join(details)
+    if report.get('supplement_ids'):
+        summary['supplement_ids'] = report['supplement_ids']
+    return summary
 
 
 def main(argv=None):
@@ -158,7 +172,8 @@ def main(argv=None):
             'calibration': config['calibration'], 'output': config['output'],
         })
         print(f'Results: {output}', flush=True)
-        views, ids, detections = detect_session(session, config, camera, output)
+        views, ids, dropped, rejected = detect_session(
+            session, config, camera, output / 'detections' if args.command == 'detect' else None)
         print(f'Detected target IDs: {ids}', flush=True)
         if args.command == 'detect':
             return 0
@@ -166,7 +181,7 @@ def main(argv=None):
             from .checkerboard_geometry import calibrate_board_geometry
 
             geometry, _, reference, report = calibrate_board_geometry(
-                views, ids, marker, camera, config['calibration'], output, measured)
+                views, ids, marker, camera, config['calibration'], measured)
             method = 'checkerboard_joint_measured_edges_ba' if measured is not None else 'checkerboard_joint_square_ba'
         else:
             from .geometry import calibrate
@@ -174,15 +189,14 @@ def main(argv=None):
             geometry, _, reference, report = calibrate(
                 views, ids, marker['reference_marker_id'], length, camera, config['calibration'], model=model)
             method = f'pnp_voting_independent_{model}_ba'
-        report['scale_source'] = config['marker']['length_source']
-        report['image_count'] = len(detections['images'])
-        report.pop('marker_lengths_mm', None)
-        report.pop('marker_dimensions_mm', None)
         edges = marker_edge_lengths(geometry)
-        report['marker_edge_lengths_mm'] = edges
-        write_json(output / 'marker_calibration_quality.json', report)
+        summary = quality_summary(report, session, dropped, rejected)
+        write_json(output / 'marker_calibration_quality.json', summary)
         print(f'Reference ID: {reference}; marker edges (mm): {edges}', flush=True)
-        print(f'Quality checks: {report["checks"]}', flush=True)
+        print(f'Quality checks: {summary["failed_checks"] or "PASS"}', flush=True)
+        validation = summary['validation']
+        if worst := validation['worst_image']:
+            print(f'验证总 RMS {validation["rms_px"]:.3f} px；最差图片 {worst["image"]}，RMS {worst["rms_px"]:.3f} px。', flush=True)
         if board:
             minimum = report['minimum_export_training_images_per_id']
             accepted_counts = report['valid_training_images_per_id']
@@ -205,11 +219,9 @@ def main(argv=None):
                 print('CALIBRATION_MARKER_SUPPLEMENT=' + json.dumps({'missing_counts': missing}), flush=True)
                 print(f'有效训练图目标为每个 ID 至少 {minimum} 张。请续拍补齐：{missing}。', file=sys.stderr, flush=True)
                 return 1
-            if not report['passed']:
+            if not summary['passed']:
                 print('几何文件可导出。诊断检查结果见 marker_calibration_quality.json。', flush=True)
-                if report.get('validation_observations'):
-                    print(rectangle_failure_details(report, config['calibration']), flush=True)
-        elif not report['passed']:
+        elif not summary['passed']:
             print('Calibration checks failed; quality report saved. No geometry YAML written.', file=sys.stderr)
             return 1
         destination = output / config['output']['filename']

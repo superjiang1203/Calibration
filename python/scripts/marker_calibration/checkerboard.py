@@ -416,9 +416,13 @@ def pnp(points, measured, k, d):
     return pose(np.r_[r.ravel(), t.ravel()])
 
 
+def board_rms_limit(options):
+    return min(0.5, options["max_board_pnp_rmse_px"])
+
+
 def checked_board_pnp(points, measured, k, d, options):
     """Estimate from a RANSAC consensus, then gate the entire frame on RMS."""
-    limit = options["max_board_pnp_rmse_px"]
+    limit = board_rms_limit(options)
     min_inliers = int(np.ceil(len(points) * (1 - options["max_outlier_fraction"])))
     quality = {"corner_count": len(points), "min_inliers": min_inliers,
                "inliers": 0, "rmse_px": None, "limit_px": limit}
@@ -622,7 +626,7 @@ class DisconnectedGeometryError(ValueError):
         super().__init__(f"Disconnected group/marker graph for {tool}: {self.missing_ids}")
 
 
-def init_geometry(frames, tools, k, d, output, *, allow_unseeded_groups=False):
+def init_geometry(frames, tools, k, d, output=None, *, allow_unseeded_groups=False):
     groups = sorted(set(r["group"] for r in frames))
     measurements = {}
     report = []
@@ -637,11 +641,13 @@ def init_geometry(frames, tools, k, d, output, *, allow_unseeded_groups=False):
             except np.linalg.LinAlgError:
                 if not allow_unseeded_groups:
                     raise
-                report.append({"group": group, "id": mid, "reason": "degenerate_triangulation"})
+                if output is not None:
+                    report.append({"group": group, "id": mid, "reason": "degenerate_triangulation"})
                 continue
             initial, length = fit_square_3d(points)
             if not 2 < length < 60:
-                report.append({"group": group, "id": mid, "failed_length": length})
+                if output is not None:
+                    report.append({"group": group, "id": mid, "failed_length": length})
                 continue
 
             def residual(x):
@@ -665,23 +671,21 @@ def init_geometry(frames, tools, k, d, output, *, allow_unseeded_groups=False):
                 max_nfev=150,
                 x_scale="jac",
             )
-            error = float(np.sqrt(np.mean(residual(result.x) ** 2) * 2))
             measurements[group, mid] = (
                 pose(result.x[:6]),
                 float(np.exp(result.x[6])),
                 len(visible),
             )
-            report.append(
-                {
+            if output is not None:
+                report.append({
                     "group": group,
                     "id": mid,
                     "length_mm": float(np.exp(result.x[6])),
-                    "rmse_px": error,
+                    "rmse_px": float(np.sqrt(np.mean(residual(result.x) ** 2) * 2)),
                     "triangulation_condition": condition,
                     "triangulation_angle_deg": angle,
                     "images": len(visible),
-                }
-            )
+                })
     geometry = {}
     group_poses = {}
     lengths = {}
@@ -722,10 +726,11 @@ def init_geometry(frames, tools, k, d, output, *, allow_unseeded_groups=False):
                     ]
                 )
             )
-    write_json(
-        output / "triangulation_initialization.json",
-        {"observations": report, "references": references, "lengths": lengths},
-    )
+    if output is not None:
+        write_json(
+            output / "triangulation_initialization.json",
+            {"observations": report, "references": references, "lengths": lengths},
+        )
     return geometry, lengths, group_poses, references
 
 

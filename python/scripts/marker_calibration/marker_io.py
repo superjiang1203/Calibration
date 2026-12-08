@@ -18,7 +18,7 @@ from ..workflow.config import PROJECT_ROOT, validate_sensor_profile
 DEFAULT_CONFIG = PROJECT_ROOT / 'configs' / 'markers' / 'double_cube_82_90.json'
 DEFAULT_OPTIONS = {
     'min_views': 15, 'min_group_views': 10, 'min_groups': 5, 'min_marker_views': 5, 'min_pair_views': 3,
-    'max_pnp_rmse_px': 3.0, 'max_board_pnp_rmse_px': 2.0,
+    'max_pnp_rmse_px': 3.0, 'max_board_pnp_rmse_px': 0.5,
     'vote_translation_ratio': 0.5, 'vote_rotation_deg': 25.0,
     'loss_scale_px': 1.0, 'max_observation_rmse_px': 2.0,
     'max_validation_rmse_px': 3.0, 'max_outlier_fraction': 0.2,
@@ -268,7 +268,7 @@ def detect_gray(gray, detector):
             if int(mid) not in duplicates}, duplicates
 
 
-def detect_session(session, config, camera, output):
+def detect_session(session, config, camera, preview_dir=None):
     session = Path(session)
     metadata_file = session / 'capture_metadata.json'
     group_data = {}
@@ -293,47 +293,46 @@ def detect_session(session, config, camera, output):
         paths = sorted(path for path in session.iterdir() if path.suffix.lower() in ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff'))
     if not paths:
         raise ValueError(f'No images in {session}')
-    detector, views, records = create_detector(config['marker']['dictionary']), [], []
-    preview_dir = output / 'detections'
+    detector = create_detector(config['marker']['dictionary'])
+    views, dropped, rejected = [], [], []
     for path in paths:
         if (group_data or capture_split is not None) and path not in group_data:
             raise ValueError(f'Grouped image is missing its capture metadata: {path}')
-        placement = group_data.get(path, {})
-        image = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_UNCHANGED)
+        placement = {'group': 0, 'split': 'train', **group_data.get(path, {})}
+        info = {'image': str(path), **placement}
+        try:
+            raw = np.fromfile(path, np.uint8)
+            image = cv2.imdecode(raw, cv2.IMREAD_UNCHANGED) if raw.size else None
+        except (OSError, cv2.error):
+            image = None
         if image is None:
-            records.append({'image': str(path), **placement, 'error': 'unreadable'})
+            dropped.append(dict(info, reason='unreadable_image'))
             continue
         size = [image.shape[1], image.shape[0]]
         if size != camera['image_size']:
             raise ValueError(f'Image size {size} != calibrated size {camera["image_size"]}: {path}')
         corners, duplicates = detect(image, detector)
-        records.append({'image': str(path), **placement, 'ids': sorted(corners), 'duplicate_ids_rejected': duplicates,
-                        'corners': {mid: points.tolist() for mid, points in corners.items()}})
-        if corners:
-            views.append({'image': str(path), **placement, 'corners': corners})
-        preview = cv2.cvtColor(detection_gray(image), cv2.COLOR_GRAY2BGR)
-        if corners:
-            cv2.aruco.drawDetectedMarkers(preview, [p.astype(np.float32).reshape(1, 4, 2) for p in corners.values()],
-                                          np.array(list(corners), np.int32).reshape(-1, 1))
-        factor = min(1, 1600 / max(preview.shape[:2]))
-        preview = cv2.resize(preview, None, fx=factor, fy=factor)
-        write_image(preview_dir / (path.stem + '.png'), preview)
+        views.append(dict(info, corners=corners))
+        rejected.extend(dict(info, id=mid, reason='duplicate_marker_id') for mid in duplicates)
+        if preview_dir is not None:
+            preview = cv2.cvtColor(detection_gray(image), cv2.COLOR_GRAY2BGR)
+            if corners:
+                cv2.aruco.drawDetectedMarkers(preview, [p.astype(np.float32).reshape(1, 4, 2) for p in corners.values()],
+                                              np.array(list(corners), np.int32).reshape(-1, 1))
+            factor = min(1, 1600 / max(preview.shape[:2]))
+            preview = cv2.resize(preview, None, fx=factor, fy=factor)
+            write_image(preview_dir / (path.stem + '.png'), preview)
         print(f'{path.name}: IDs={sorted(corners)}', flush=True)
-    counts = Counter(mid for view in views for mid in view['corners'])
     training_counts = Counter(mid for view in views if view.get('split', 'train') == 'train'
                               for mid in view['corners'])
     ids = config['marker']['ids']
     discovered = sorted(mid for mid, count in training_counts.items()
                         if count >= config['calibration']['min_marker_views'])
-    detection_report = {'dictionary': config['marker']['dictionary'], 'id_image_counts': dict(sorted(counts.items())),
-                        'training_id_image_counts': dict(sorted(training_counts.items())),
-                        'candidate_ids': discovered, 'images': records}
-    write_json(output / 'marker_detections.json', detection_report)
     if ids is None:
         ids = discovered
     count = config['marker']['expected_count']
     if len(ids) != count:
-        raise ValueError(f'Expected {count} reliably observed IDs; found {ids}. Inspect marker_detections.json and capture missing faces or configure marker.ids.')
+        raise ValueError(f'Expected {count} reliably observed IDs; found {ids}. Capture missing faces or configure marker.ids.')
     missing = set(ids) - set(discovered)
     if missing and not config['marker'].get('checkerboard'):
         raise ValueError(f'Markers lack observations: {sorted(missing)}')
@@ -342,7 +341,10 @@ def detect_session(session, config, camera, output):
         corners = {mid: points for mid, points in view['corners'].items() if mid in ids}
         if corners:
             selected.append(dict(view, corners=corners))
-    return selected, sorted(ids), detection_report
+        else:
+            dropped.append({key: view[key] for key in ('image', 'group', 'split')} |
+                           {'reason': 'no_detected_target_ids'})
+    return selected, sorted(ids), dropped, rejected
 
 
 class FlowSequence(list):

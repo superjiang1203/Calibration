@@ -26,41 +26,33 @@ REFERENCE = 84
 MIN_AREA_RATIO = 0.25
 
 
-def calibrate_board_geometry(views, ids, marker, camera, options, output, measured=None):
+def calibrate_board_geometry(views, ids, marker, camera, options, measured=None):
     """Filter complete checkerboards by pose quality before fitting any geometry."""
     spec = marker["checkerboard"]
     pattern = (spec["pattern_cols"], spec["pattern_rows"])
     board = b.object_board(pattern, spec["square_size_mm"])
     k, d = camera["matrix"], camera["distortion"]
-    frames, missing_board, rejected_pnp, accepted_pnp = [], [], [], []
+    frames, dropped = [], []
     for view in views:
+        info = {"image": view["image"], "group": view.get("group", 0),
+                "split": view.get("split", "train")}
         image = cv2.imdecode(np.fromfile(view["image"], np.uint8), cv2.IMREAD_UNCHANGED)
         pixels = b.detect_full_board(image, pattern)
         if pixels is None:
-            missing_board.append(view["image"])
+            dropped.append(dict(info, reason="incomplete_checkerboard"))
             continue
         pose, inliers, quality = b.checked_board_pnp(board, pixels, k, d, options)
-        observation = {"image": view["image"], "group": view.get("group", 0),
-                       "capture_split": view.get("split"), **quality}
         if pose is None:
-            rejected_pnp.append(observation)
+            dropped.append(dict(info, reason=quality["reason"], rms_px=quality["rmse_px"]))
             continue
-        accepted_pnp.append(observation)
         frames.append(dict(view, board=pixels, camera=pose, board_inliers=inliers))
-    b.write_json(output / "checkerboard_observations.json", {
-        "checkerboard": spec, "joint_image_count": len(frames),
-        "group_image_counts": dict(Counter(frame.get("group", 0) for frame in frames)),
-        "marker_images_without_checkerboard": missing_board,
-        "accepted_board_pnp": accepted_pnp,
-        "rejected_board_pnp": rejected_pnp,
-    })
-    print(f'棋盘 PnP 筛选保留 {len(frames)}/{len(views)} 张。'
-          f'棋盘角点不完整 {len(missing_board)} 张，PnP 未通过 {len(rejected_pnp)} 张。'
-          '详见 checkerboard_observations.json。', flush=True)
-    return fit_board_geometry(frames, ids, marker, board, camera, options, output, measured)
+    print(f'棋盘全角点 RMS 上限 {b.board_rms_limit(options):g} px，保留 {len(frames)}/{len(views)} 张。', flush=True)
+    geometry, lengths, reference, report = fit_board_geometry(frames, ids, marker, board, camera, options, measured)
+    report["dropped_frames"] = dropped + report["dropped_frames"]
+    return geometry, lengths, reference, report
 
 
-def fit_board_geometry(views, ids, marker, board, camera, options, output, measured=None):
+def fit_board_geometry(views, ids, marker, board, camera, options, measured=None):
     from .geometry import (
         MARKER_OBSERVATION_LIMIT_PX, MIN_EXPORT_MARKER_IMAGES,
         connected, filter_view_markers, marker_pose_consensus, validate_held_markers,
@@ -88,7 +80,6 @@ def fit_board_geometry(views, ids, marker, board, camera, options, output, measu
         frames.append(dict(view, group=group, corners=corners, markers=corners, split=split))
     train = [frame for frame in frames if frame["split"] == "train"]
     test = [frame for frame in frames if frame["split"] == "test"]
-    initial_training_observations = sum(len(frame["markers"]) for frame in train)
     stages = []
 
     def coverage(*, triangulation=False):
@@ -102,15 +93,6 @@ def fit_board_geometry(views, ids, marker, board, camera, options, output, measu
         disconnected = target_ids - connected(links, ids, reference)
         insufficient = {mid: count for mid, count in totals.items() if count < minimum}
         supplement = {mid: totals[mid] for mid in sorted(set(insufficient) | disconnected)}
-        b.write_json(output / "marker_filter.json", {
-            "min_target_ids_per_frame": 2, "training_marker_rmse_limit_px": limit,
-            "initial_training_observations": initial_training_observations,
-            "retained_training_observations": sum(totals.values()),
-            "retained_group_image_counts": dict(Counter(frame["group"] for frame in train + test)),
-            "valid_training_images_per_id": totals, "supplement_ids": supplement,
-            "disconnected_ids": sorted(disconnected),
-            "rejected_training_markers": rejected, "dropped_frames": dropped,
-        })
         return totals, supplement, sorted(disconnected)
 
     def incomplete(totals, supplement, disconnected):
@@ -126,8 +108,7 @@ def fit_board_geometry(views, ids, marker, board, camera, options, output, measu
             "validation_mode": "explicit_capture_leave_one_id",
             "validation_evaluated_images": 0,
             "stages": {f"{model}_fit_passes": stages},
-            "marker_filter": {"rejected_training_marker_count": len(rejected),
-                              "dropped_frame_count": len(dropped), "details": "marker_filter.json"},
+            "dropped_frames": dropped, "rejected_markers": rejected,
         }
         return {}, {}, reference, report
 
@@ -138,7 +119,7 @@ def fit_board_geometry(views, ids, marker, board, camera, options, output, measu
     tools = {"C": ids}
     try:
         poses, lengths, placements, _ = b.init_geometry(
-            train, tools, k, d, output, allow_unseeded_groups=True,
+            train, tools, k, d, allow_unseeded_groups=True,
         )
     except b.DisconnectedGeometryError as error:
         # At least one marker was visible often enough but its group could
@@ -199,10 +180,17 @@ def fit_board_geometry(views, ids, marker, board, camera, options, output, measu
         for frame in train:
             image, group = frame["image"], frame["group"]
             pose = camera_map[image]
+            delta = b.project(board, pose, k, d) - frame["board"]
+            board_rms = float(np.sqrt(np.mean(np.sum(delta**2, axis=1))))
+            if not np.isfinite(board_rms) or board_rms > b.board_rms_limit(options):
+                dropped.append({"image": image, "group": group, "split": "train",
+                                "reason": "checkerboard_rms_after_ba", "rms_px": board_rms if np.isfinite(board_rms) else None})
+                removed += len(frame["markers"])
+                continue
             corners, solution, exclusions = filter_view_markers(
                 frame["markers"], points, camera, pose @ placements[group, "C"],
             )
-            rejected.extend({"image": image, "group": group, "iteration": len(stages),
+            rejected.extend({"image": image, "group": group, "split": "train",
                              "reason": "marker_pnp_rmse_over_limit", **row} for row in exclusions)
             if solution is None:
                 dropped.append({"image": image, "group": group, "split": "train",
@@ -252,7 +240,8 @@ def fit_board_geometry(views, ids, marker, board, camera, options, output, measu
             r["rmse_px"] <= options["max_validation_rmse_px"] for r in validation) if test else None,
         "validation_marker_coverage": {r["id"] for r in validation} == set(ids) if test else None,
         "validation_complete": not validation_skips and bool(validation) if test else None,
-        "checkerboard_reprojection": worst_board["rmse_px"] <= options["max_observation_rmse_px"],
+        "checkerboard_reprojection": all(row["all_corners_rmse_px"] <= b.board_rms_limit(options)
+                                        for row in board_residuals),
         "positive_depth": all(r["positive_depth"] for r in training + validation),
         "viewing_diversity": all(angle >= options["min_view_angle_deg"] for angle in angles.values()),
         "dimension_bounds_inactive": (
@@ -277,8 +266,7 @@ def fit_board_geometry(views, ids, marker, board, camera, options, output, measu
         "groups": {group: {"images": count, "target_to_board": placements[group, "C"].tolist()}
                    for group, count in group_counts.items()},
         "stages": {f"{model}_joint_ba": stage, f"{model}_fit_passes": stages},
-        "marker_filter": {"rejected_training_marker_count": len(rejected),
-                          "dropped_frame_count": len(dropped), "details": "marker_filter.json"},
+        "dropped_frames": dropped, "rejected_markers": rejected,
         "training_observations": training, "validation_observations": validation,
     }
     return points, {}, reference, report
