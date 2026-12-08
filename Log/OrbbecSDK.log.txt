@@ -1,0 +1,6 @@
+[12/08 17:15:58.823041][info][45212][DeviceManager.cpp:25] Current found device(s): (0)
+[12/08 17:15:58.823071][info][45212][DeviceManager.cpp:405] Enable net device enumeration: true
+[12/08 17:15:59.849931][info][45212][DeviceManager.cpp:25] Current device(s) list: (0)
+[12/08 17:16:36.007213][info][44760][DeviceManager.cpp:25] Current found device(s): (0)
+[12/08 17:16:36.007236][info][44760][DeviceManager.cpp:405] Enable net device enumeration: true
+[12/08 17:16:37.036413][info][44760][DeviceManager.cpp:25] Current device(s) list: (0)
