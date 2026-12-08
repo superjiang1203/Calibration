@@ -10,6 +10,7 @@ from .marker_io import create_detector, load_camera, refine_marker_corners
 from ..sensor_intrinsics.detection import prepare_gray8
 from .navigation_tracking import NavigationTracking
 from .pose_ekf import PoseEKF
+from .preview_pose_filter import PreviewPoseFilter
 from .tip_roi import make_tip_roi
 
 
@@ -67,16 +68,19 @@ class LiveTracking:
         self.tip_roi = (None, "no_pose", None)
         self.imu = None
         self.ekf = None
+        self.preview_filter = None
         if imu_mount is not None:
             if self.tip is None:
                 raise ValueError("IMU 辅助需要带已标定末端的几何 YAML。")
             self.ekf = PoseEKF(load_mount(imu_mount, geometry))
+            self.preview_filter = PreviewPoseFilter()
             self.imu = ImuState("rion_imu406")
 
     def reset(self):
         self.tracker.reset()
         if self.ekf is not None:
             self.ekf.reset()
+            self.preview_filter.reset()
 
     def configure_camera(self, adapter):
         if not self.uses_yaml and self.adapter is not adapter:
@@ -168,6 +172,8 @@ class LiveTracking:
         if self.ekf is not None:
             samples = self.imu.samples_between(captured - 0.5, captured, "rion_imu406") if captured is not None else []
             tip_pose = self.ekf.step(captured, samples, visual_pose)
+            sample = samples[-1] if samples and self.ekf.status == "ekf_visual" else None
+            tip_pose = self.preview_filter.step(captured, tip_pose, visual_pose, sample)
             if self.ekf.status == "ekf_prediction":
                 tip_source = "EKF prediction"
             elif self.ekf.status == "ekf_visual":
