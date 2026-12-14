@@ -83,6 +83,10 @@ def _capture_session(config, session_path, view):
     arrivals = deque()
     preview_only = config['mode'] == 'camera_preview'
     threaded_preview = view.web and preview_only and len(labels) == 1
+    if threaded_preview and tracking is not None:
+        from ..marker_calibration.corner_measurement import CornerMeasurement
+        view.corner_measurement = CornerMeasurement(tracking, sensors[0]['sensor_type'])
+    measurement = view.corner_measurement
     reader = None
     sequence = skipped = 0
     last_frame = None
@@ -120,6 +124,8 @@ def _capture_session(config, session_path, view):
                 reader.close()
                 reader = None
             if reader is None and not view.prepare_sources(adapters, groups):
+                if measurement and measurement.running:
+                    measurement.cancel('相机已断开，请重新测量。')
                 arrivals.clear()
                 view.preview_timing = None
                 view.imu_alignment = None
@@ -155,6 +161,8 @@ def _capture_session(config, session_path, view):
             received = time.monotonic()
             processing_started = time.perf_counter()
             if not images:
+                if measurement and measurement.running:
+                    measurement.cancel('相机取帧中断，请重新测量。')
                 arrivals.clear()
                 view.preview_timing = None
             for adapter, group in failed:
@@ -215,9 +223,16 @@ def _capture_session(config, session_path, view):
                                 preview = tracking.overlay(image, preview, adapters[0][0])
                             if has_tip:
                                 tip_roi = tracking.tip_roi
+                            if measurement and measurement.running:
+                                try:
+                                    measurement.record(last_frame, image, reader)
+                                except Exception as error:
+                                    measurement.cancel(f'角点测量失败，{error}')
                             tracking_error = None
                             tracking_ms = (time.perf_counter() - tracking_started) * 1000
                         except (ValueError, KeyError, RuntimeError, cv2.error) as error:
+                            if measurement:
+                                measurement.cancel(f'追踪失败，{error}')
                             if hasattr(tracking, "with_hud"):
                                 preview = tracking.with_hud(preview, ["Marker tracking unavailable; see camera log"])
                             else:

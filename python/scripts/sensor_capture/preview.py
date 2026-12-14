@@ -35,6 +35,7 @@ class CaptureView:
         self.tip_roi_enabled = False
         self.tracking_available = False
         self.tracking_enabled = False
+        self.corner_measurement = None
         self.tip_roi = None
         self.tip_roi_frame = (None, "no_pose", None)
         self.published = 0.0
@@ -131,6 +132,11 @@ class CaptureView:
                     if query.get("after", [None])[0] == revision:
                         content = None
                     kind = "image/jpeg"
+                elif self.path == "/tracking/samples" and view.corner_measurement:
+                    measurement = view.corner_measurement
+                    with measurement.lock:
+                        samples = measurement.samples.copy() if not measurement.running and not measurement.error else []
+                    content, kind = json.dumps(samples).encode(), "application/json"
                 elif self.path == "/status":
                     with view.lock:
                         status = dict(
@@ -149,6 +155,7 @@ class CaptureView:
                             tip_roi_enabled=view.tip_roi_enabled,
                             tracking_available=view.tracking_available,
                             tracking_enabled=view.tracking_enabled,
+                            corner_measurement=view.corner_measurement.status() if view.corner_measurement else None,
                             group=view.group_status,
                             capture_split=view.capture_split,
                             can_pause=view.pausable or view.group_status is not None,
@@ -193,6 +200,25 @@ class CaptureView:
                     self.send_response(204)
                     self.end_headers()
                     return
+                if self.path == "/tracking/measure":
+                    try:
+                        size = int(self.headers.get("Content-Length", "0"))
+                        if not 0 < size <= 4096:
+                            raise ValueError
+                        path = json.loads(self.rfile.read(size))["intrinsics"]
+                        if not isinstance(path, str):
+                            raise ValueError
+                    except (ValueError, KeyError, TypeError):
+                        self.send_error(400)
+                        return
+                    with view.lock:
+                        if (not view.corner_measurement or not view.tracking_enabled or view.connection_pending
+                                or not view.can_save() or not view.corner_measurement.start(path)):
+                            self.send_error(409)
+                            return
+                    self.send_response(204)
+                    self.end_headers()
+                    return
                 if self.path in ("/tracking/on", "/tracking/off"):
                     with view.lock:
                         if (not view.tracking_available or view.connection_pending
@@ -201,6 +227,8 @@ class CaptureView:
                             return
                         view.tracking_enabled = self.path == "/tracking/on"
                         if not view.tracking_enabled:
+                            if view.corner_measurement:
+                                view.corner_measurement.cancel("已关闭靶标追踪，请重新测量。")
                             view.tip_roi = None
                             view.tip_roi_enabled = False
                             view.imu_alignment = None

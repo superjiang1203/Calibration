@@ -6,6 +6,7 @@ import yaml
 
 from ..imu_calibration.alignment import load_mount
 from ..imu_calibration.attitude import ImuState
+from .corner_measurement import sdk_camera
 from .marker_io import create_detector, load_camera, refine_marker_corners
 from ..sensor_intrinsics.detection import prepare_gray8
 from .navigation_tracking import NavigationTracking
@@ -38,9 +39,11 @@ class LiveMarkerDetection:
         if search_scale < 1 and image.ndim == 2:
             search = cv2.GaussianBlur(search, (3, 3), 0.5)
         corners, ids, _ = self.detector.detectMarkers(search)
+        self.observations = []
         display = cv2.cvtColor(preview, cv2.COLOR_GRAY2BGR) if preview.ndim == 2 else preview.copy()
         if ids is not None:
             points = refine_marker_corners(gray, dict(enumerate(corner / search_scale for corner in corners)))
+            self.observations = [(int(ids.flat[i]), pixels) for i, pixels in points.items()]
             scale = np.asarray(preview.shape[1::-1]) / np.asarray(image.shape[1::-1])
             scaled = [(corner * scale).astype(np.float32).reshape(1, 4, 2) for corner in points.values()]
             cv2.aruco.drawDetectedMarkers(display, scaled, ids)
@@ -84,14 +87,7 @@ class LiveTracking:
 
     def configure_camera(self, adapter):
         if not self.uses_yaml and self.adapter is not adapter:
-            factory = adapter.metadata().get("sdk_intrinsics")
-            if not factory:
-                raise ValueError("Vcamera SDK did not provide RGB intrinsics.")
-            self.camera = {
-                "matrix": np.asarray(factory["camera_matrix"], np.float64),
-                "distortion": np.asarray(factory["distortion_coefficients"], np.float64),
-                "image_size": factory["image_size"],
-            }
+            self.camera = sdk_camera(adapter)
             self.adapter = adapter
 
     def overlay(self, image, preview, adapter, captured=None):
@@ -106,6 +102,8 @@ class LiveTracking:
         detection_image = image if image.dtype == np.uint8 else prepare_gray8(image)
         k, d = self.camera["matrix"], self.camera["distortion"]
         observations, fit = self.tracker.track(detection_image, k, d)
+        self.observations = observations
+        self.projections = {}
         measured = dict(observations)
         scale = np.asarray(display.shape[1::-1]) / np.asarray(image.shape[1::-1])
         tip_pose = None
@@ -129,7 +127,9 @@ class LiveTracking:
                 projected = project(self.points[mid])
                 rms = np.sqrt(np.mean(np.sum((projected - pixels)**2, axis=1)))
                 residuals.append(rms)
-                if rms <= 3 and np.all((self.points[mid] @ rotation.T + t.ravel())[:, 2] > 0):
+                if np.all((self.points[mid] @ rotation.T + t.ravel())[:, 2] > 0):
+                    self.projections[mid] = projected
+                if rms <= 3 and mid in self.projections:
                     accepted.append(mid)
                     polygon = np.rint(projected * scale).astype(np.int32)
                     cv2.polylines(display, [polygon], True, (50, 230, 80), 2, cv2.LINE_AA)

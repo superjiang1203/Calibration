@@ -493,8 +493,9 @@ class Studio:
             if tracking and self.recent:
                 options = {"preset": preset or profile, "marker_dictionary": marker_dictionary or ""}
                 if not marker_dictionary:
-                    options.update(geometry=geometry or "", intrinsics=intrinsics or "",
-                                   tracking_imu_mode="ekf" if tracking_imu_mount else "vision")
+                    options.update(geometry=geometry or "", tracking_imu_mode="ekf" if tracking_imu_mount else "vision")
+                    if intrinsics:
+                        options["intrinsics"] = intrinsics
                     if tracking_imu_mount:
                         options.update(tracking_imu_mount=tracking_imu_mount, imu_port=imu_port or "auto")
                 try:

@@ -88,6 +88,17 @@ button kbd {
 .capture-info p:first-child { padding-inline-start: 0; }
 .capture-info p + p { border-inline-start: 1px solid var(--border); }
 .capture-info p:empty { display: none; }
+#cornerSetup, .corner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#cornerSetup, #cornerReport { padding: 9px 12px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+#cornerPath { flex: 1 1 20rem; min-width: 0; padding: 6px; background: var(--base); color: var(--text); border: 1px solid var(--border); border-radius: 5px; }
+#cornerReport summary { cursor: pointer; color: var(--accent); font-variant-numeric: tabular-nums; }
+#cornerReport .corner-actions { color: var(--muted); margin: 6px 0; }
+#cornerNote { flex: 1 1 18rem; }
+.corner-scroll { overflow: auto; max-height: 15rem; }
+#cornerReport table { border-collapse: collapse; width: 100%; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#cornerReport :is(td,th) { padding: 3px 10px; border-bottom: 1px solid var(--border); }
+#cornerReport th { position: sticky; top: 0; background: var(--raised); }
+#cornerReport tr > :first-child { text-align: left; }
 #groupStatus { color: var(--text); }
 #markerSaveFeedback[data-saved="true"] { color: var(--accent); }
 #markerSaveFeedback[data-saved="false"] { color: var(--danger); }
@@ -153,6 +164,7 @@ img { display: block; margin: 0 auto; max-width: 100%; max-height: 75vh; }
             <button id="save" class="primary" aria-keyshortcuts="Space" disabled><span>采集一组</span><kbd aria-hidden="true">Space</kbd></button>
             <button id="video" hidden disabled>开始录像</button>
             <button id="tracking" hidden disabled aria-pressed="false">靶标追踪</button>
+            <button id="measureCorners" hidden disabled>角点重投影 · 10 s</button>
         </div>
         <div class="toolbar-group" role="group" aria-label="采集会话">
             <button id="pause" hidden>保存进度并暂停</button>
@@ -168,6 +180,25 @@ img { display: block; margin: 0 auto; max-width: 100%; max-height: 75vh; }
     <p id="previewTiming" hidden></p>
     <p id="imuAlignment" role="status" hidden></p>
 </div>
+<form id="cornerSetup" hidden>
+    <label for="cornerPath">确认 Galaxy 内参（执行主机）</label>
+    <input id="cornerPath" required placeholder="output/…/camera_intrinsics.yml">
+    <button class="primary" id="cornerStart">开始测量 10 s</button>
+    <button type="button" id="cornerCancel">取消</button>
+</form>
+<details id="cornerReport" hidden>
+    <summary id="cornerStatus"></summary>
+    <div class="corner-actions">
+        <span id="cornerNote"></span>
+        <button id="cornerSummary">导出汇总 CSV</button>
+        <button id="cornerSamples">导出逐帧 CSV</button>
+    </div>
+    <div class="corner-scroll">
+        <table><thead><tr><th>Marker ID</th><th>有效 / 识别帧</th><th>左上</th><th>右上</th><th>右下</th><th>左下</th></tr></thead>
+            <tbody id="cornerRows"></tbody>
+        </table>
+    </div>
+</details>
 <div id="previews" aria-label="实时相机画面">
     <p id="previewWait" role="status">等待连接相机…</p>
     <aside id="tipPreview" hidden>
@@ -197,6 +228,14 @@ const info = document.querySelector('#status');
 const save = document.querySelector('#save');
 const video = document.querySelector('#video');
 const tracking = document.querySelector('#tracking');
+const measureCorners = document.querySelector('#measureCorners');
+const cornerSetup = document.querySelector('#cornerSetup');
+const cornerPath = document.querySelector('#cornerPath');
+const cornerStart = document.querySelector('#cornerStart');
+const cornerReport = document.querySelector('#cornerReport');
+const cornerSummary = document.querySelector('#cornerSummary');
+const cornerSamples = document.querySelector('#cornerSamples');
+let measurement;
 let trackingEnabled = false;
 let videoRecording = false;
 const previousGroup = document.querySelector('#previousGroup');
@@ -227,7 +266,7 @@ const inputs = new Map();
 const settingFeedback = document.querySelector('#settingFeedback');
 const settingLocked = () => settingLocal || settingRemote;
 function disableCameraActions() {
-    for (const button of [save, video, tracking, previousGroup, nextGroup, trainSplit, validationSplit, finish,
+    for (const button of [save, video, tracking, measureCorners, cornerStart, previousGroup, nextGroup, trainSplit, validationSplit, finish,
             connect, disconnect, ...document.querySelectorAll('#devices button')]) {
         button.disabled = true;
     }
@@ -290,6 +329,65 @@ async function control(action, payload) {
 save.onclick = () => control('save');
 video.onclick = () => control(videoRecording ? 'video/stop' : 'video/start');
 tracking.onclick = () => control(trackingEnabled ? 'tracking/off' : 'tracking/on');
+measureCorners.onclick = () => {
+    if (measurement.source !== 'galaxy') return control('tracking/measure', {intrinsics: ''});
+    cornerPath.value = measurement.path;
+    cornerSetup.hidden = false;
+    cornerPath.focus();
+};
+document.querySelector('#cornerCancel').onclick = () => { cornerSetup.hidden = true; };
+cornerSetup.onsubmit = event => {
+    event.preventDefault();
+    if (!cornerStart.disabled) control('tracking/measure', {intrinsics: cornerPath.value.trim()});
+};
+
+function renderMeasurement(state) {
+    const m = state.corner_measurement;
+    measureCorners.hidden = !m;
+    if (!m) return;
+    measureCorners.disabled = cornerStart.disabled = !trackingEnabled || !state.can_save || m.running || state.connection_pending;
+    if (measureCorners.disabled) cornerSetup.hidden = true;
+    measureCorners.textContent = m.running ? '测量中 · ' + m.remaining.toFixed(1) + ' s' : '角点重投影 · 10 s';
+    if (measurement?.started !== m.started) cornerReport.open = true;
+    measurement = m;
+    cornerReport.hidden = m.started === null;
+    if (cornerReport.hidden) return;
+    const valid = m.rows.some(row => row[1] > 0);
+    const status = m.error || (m.running ? '采样中' : !m.rows.length ? '10 s 内未识别到码'
+        : valid ? '测量完成' : '无有效位姿，请检查重复 ID 或角点质量');
+    document.querySelector('#cornerStatus').textContent = status + ' · ' + m.frames + ' 帧 · ' + m.rows.length + ' 个 ID';
+    const model = m.source === 'geometry' ? '靶标几何 · 视觉位姿' : '单码正方形 PnP';
+    document.querySelector('#cornerNote').textContent = model + ' ｜ 按码的解码方向排列 ｜ 原图 RMS（px）';
+    cornerSummary.hidden = cornerSamples.hidden = m.running || Boolean(m.error) || !valid;
+    const body = document.querySelector('#cornerRows');
+    body.replaceChildren();
+    for (const [id, count, seen, ...errors] of m.rows) {
+        const row = body.insertRow();
+        row.insertCell().textContent = id;
+        row.insertCell().textContent = count + ' / ' + seen;
+        for (const value of errors) row.insertCell().textContent = value === null ? '—' : value.toFixed(3);
+    }
+}
+
+function exportCorners(name, header, rows) {
+    const csv = [header, ...rows.map(row => row.join(','))].join('\r\n');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob(['\uFEFF', csv], {type: 'text/csv;charset=utf-8'}));
+    link.download = 'marker_' + measurement.source + '_' + name + '.csv';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+cornerSummary.onclick = () => exportCorners('rms', 'ID,有效帧,识别帧,左上RMS_px,右上RMS_px,右下RMS_px,左下RMS_px', measurement.rows);
+cornerSamples.onclick = async () => {
+    const current = measurement.started;
+    try {
+        const rows = await (await fetch('/tracking/samples')).json();
+        if (!rows.length || current !== measurement.started) throw new Error('测量已更新');
+        exportCorners('frames', '帧序号,相对秒,ID,左上_px,右上_px,右下_px,左下_px', rows);
+    } catch (error) {
+        info.textContent = '无法导出逐帧误差，' + error.message;
+    }
+};
 previousGroup.onclick = () => control('group/previous');
 nextGroup.onclick = () => control('group/next');
 trainSplit.onclick = () => control('capture/split/train');
@@ -563,6 +661,7 @@ async function refresh() {
         video.disabled = videoPending || (!videoRecording && !state.can_save);
         tracking.hidden = !state.tracking_available;
         trackingEnabled = Boolean(state.tracking_enabled);
+        renderMeasurement(state);
         tracking.textContent = trackingEnabled ? '靶标追踪 · 开' : '靶标追踪 · 关';
         tracking.setAttribute('aria-pressed', String(trackingEnabled));
         tracking.disabled = videoRecording || videoPending || Boolean(state.connection_pending);
@@ -652,7 +751,7 @@ async function refresh() {
     } catch (error) {
         stateLabel.textContent = '暂时无法读取采集状态';
         info.textContent = error.message;
-        save.disabled = video.disabled = tracking.disabled = true;
+        save.disabled = video.disabled = tracking.disabled = measureCorners.disabled = cornerStart.disabled = true;
     } finally {
         if (!done) setTimeout(refresh, 250);
     }

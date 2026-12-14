@@ -302,6 +302,10 @@ function renderPanel() {
         const isSelect = ['camera', 'imu_source', 'marker_dictionary', 'marker_shape', 'tracking_imu_mode'].includes(key);
         const field = document.createElement(isSelect ? 'select' : 'input');
         label.className = isSelect ? 'field select-field' : 'field';
+        if (previewTracking && key === 'intrinsics') {
+            label.dataset.previewIntrinsics = '';
+            label.hidden = !previewEkf && !values[selected].geometry?.trim();
+        }
         const trackingTitle = key === 'geometry' ? 'Marker 几何或末端 YAML（执行主机，可选）'
             : key === 'intrinsics' ? '追踪用相机内参 YAML（执行主机）' : title;
         const fieldTitle = selected === 'imu_calibration' && key === 'session'
@@ -344,6 +348,9 @@ function renderPanel() {
         if (!isSelect && field.value) field.title = field.value;
         field.addEventListener('input', () => {
             values[selected][key] = field.value;
+            if (selected === 'galaxy' && key === 'geometry') {
+                document.querySelector('[data-preview-intrinsics]').hidden = !previewEkf && !field.value.trim();
+            }
             if (!isSelect) field.title = field.value || fieldTitle;
             if (captureModes.includes(selected) && key === 'session') captureSessionEdited[selected] = true;
             if (['imu_source', 'marker_dictionary', 'marker_shape', 'tracking_imu_mode'].includes(key)) {
@@ -419,7 +426,7 @@ function renderPanel() {
                     if (previewEkf) optional.push('imu_port');
                     else {
                         optional.push('geometry');
-                        if (selected === 'galaxy') optional.push('intrinsics');
+                        if (selected === 'galaxy' && values[selected].geometry?.trim()) optional.push('intrinsics');
                     }
                 }
             }
