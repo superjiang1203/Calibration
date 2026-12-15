@@ -15,17 +15,21 @@ import numpy as np
 from ..session_storage import session_path, timestamp_directory, write_json
 from ..remote import add_target_arguments, run_workflow
 from ..workflow.config import PROJECT_ROOT
-from .marker_io import DEFAULT_CONFIG, detect_session, load_camera, load_config, marker_edge_lengths, save_geometry, select_capture_camera
+from .marker_io import (
+    DEFAULT_CONFIG, detect_session, load_camera, load_config, marker_edge_lengths,
+    save_geometry, select_capture_camera, validate_capture_targets,
+)
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(description='ArUco 靶标标定：PnP 共视投票、正方形或矩形 BA、YAML 输出')
+    parser = argparse.ArgumentParser(description='ArUco 单棒或多棒几何标定，支持四边等长或固定实测四边长。')
     parser.add_argument('command', nargs='?', default='run', choices=('run', 'capture', 'detect', 'calibrate'))
     parser.add_argument('--config', type=Path, default=DEFAULT_CONFIG, help='运行配置 JSON')
     parser.add_argument('--session', type=Path, help='detect/calibrate 读取图像；run/capture 续采现有靶标会话')
     parser.add_argument('--camera', choices=('galaxy', 'vcamera'))
     parser.add_argument('--camera-intrinsics', type=Path)
     parser.add_argument('--marker-edges', type=Path, help='实测四边长 JSON，单位 mm')
+    parser.add_argument('--marker-references', help='同拍导航棒的参考 ID，用逗号分隔，默认全部')
     add_target_arguments(parser, PROJECT_ROOT)
     return parser
 
@@ -88,6 +92,128 @@ def quality_summary(report, session, dropped, rejected):
     return summary
 
 
+def target_images(session, metadata, targets):
+    """Limit re-detection to the sticks accepted in each shared exposure."""
+    if not metadata or metadata.get('calibration_type') != 'marker_geometry':
+        return None
+    owners = {mid: target['marker']['reference_marker_id']
+              for target in targets for mid in target['marker']['ids']}
+    references = set(owners.values())
+    images = defaultdict(set)
+    for record in metadata['saved_views']:
+        path = (session / record['image']).resolve()
+        refs = record.get('target_references')
+        if refs is None:
+            refs = {owners[mid] for mid in record['ids'] if mid in owners}
+        if not refs or not set(refs) <= references:
+            raise ValueError(f'采集帧缺少有效的导航棒信息：{record["image"]}')
+        for ref in refs:
+            images[ref].add(str(path))
+    return images
+
+
+def solve_targets(session, metadata, config, camera, measured, output, views, dropped, rejected):
+    from .checkerboard_geometry import fit_board_geometry, prepare_board_views
+    from .geometry import MIN_EXPORT_MARKER_IMAGES
+
+    batch = config.get('targets')
+    accepted = target_images(session, metadata, batch) if batch else None
+    board, frames, board_drops = prepare_board_views(views, config['marker'], camera, config['calibration'])
+    dropped = dropped + board_drops
+    method = 'checkerboard_joint_measured_edges_ba' if measured is not None else 'checkerboard_joint_square_ba'
+    minimum = MIN_EXPORT_MARKER_IMAGES
+    counts, missing, disconnected = {}, {}, []
+    results, summaries = {}, {}
+    for target in batch or [config]:
+        marker = target['marker']
+        ids = sorted(marker['ids'])
+        ref = marker['reference_marker_id']
+        destination = output / target['output']['filename']
+        quality = output / (f'marker_{ref}_calibration_quality.json' if batch else 'marker_calibration_quality.json')
+        selected, exclusions, duplicates = frames, dropped, rejected
+        if batch:
+            print(f'正在标定导航棒 {ref}，ID {ids}', flush=True)
+            if accepted is not None:
+                selected = [view for view in frames if view['image'] in accepted[ref]]
+                exclusions = [row for row in dropped if row['image'] in accepted[ref]]
+            duplicates = [row for row in rejected if row['id'] in ids and
+                          (accepted is None or row['image'] in accepted[ref])]
+        # fit_board_geometry filters by this target's IDs before triangulation,
+        # PnP and BA. Each solve owns its placements and refined board poses.
+        try:
+            edges = None if measured is None else {mid: measured[mid] for mid in ids}
+            geometry, _, _, report = fit_board_geometry(
+                selected, ids, marker, board, camera, target['calibration'], edges)
+        except (ValueError, RuntimeError, np.linalg.LinAlgError, cv2.error) as error:
+            if not batch:
+                raise
+            print(f'导航棒 {ref} 求解失败：{error}', file=sys.stderr, flush=True)
+            summaries[ref] = {'passed': False, 'error': str(error)}
+            write_json(quality, summaries[ref])
+            continue
+        summary = quality_summary(report, session, exclusions, duplicates)
+        write_json(quality, summary)
+        validation = summary['validation']
+        summaries[ref] = {'passed': summary['passed'], 'quality': quality.name,
+                          'validation_rms_px': validation['rms_px']}
+        print(f'Quality checks: {summary["failed_checks"] or "PASS"}', flush=True)
+        if worst := validation['worst_image']:
+            print(f'验证总 RMS {validation["rms_px"]:.3f} px；最差图片 {worst["image"]}，RMS {worst["rms_px"]:.3f} px。', flush=True)
+        counts.update(report['valid_training_images_per_id'])
+        disconnected.extend(report.get('disconnected_ids', []))
+        insufficient = {mid: max(1, minimum - counts[mid]) for mid in ids
+                        if counts[mid] < minimum or mid in report.get('supplement_ids', {})
+                        or (report['export_allowed'] and mid not in geometry)}
+        if insufficient:
+            missing.update(insufficient)
+            print(f'导航棒 {ref} 待补拍（ID 对应张数）：{insufficient}', flush=True)
+            continue
+        if not report['export_allowed']:
+            raise ValueError(f'导航棒 {ref} 未通过导出检查，请查看 {quality.name}')
+        if not summary['passed']:
+            print(f'几何文件可导出。诊断检查结果见 {quality.name}。', flush=True)
+        save_geometry(destination, geometry, ref, target, optimization_method=method)
+        results[ref] = str(destination)
+        summaries[ref]['geometry'] = destination.name
+        print(f'Reference ID: {ref}; marker edges (mm): {marker_edge_lengths(geometry)}', flush=True)
+        print(f'Saved geometry: {destination}', flush=True)
+
+    complete = len(results) == len(summaries)
+    if batch:
+        write_json(output / 'marker_calibration_quality.json', {
+            'passed': all(row['passed'] for row in summaries.values()), 'targets': summaries,
+            'missing_counts': missing,
+        })
+        print(f'Results: {output}', flush=True)
+    if metadata and metadata.get('calibration_type') == 'marker_geometry':
+        metadata['calibration_complete'] = complete
+        if batch:
+            metadata['geometry_results'] = results
+        elif complete:
+            metadata['geometry_result'] = results[config['marker']['reference_marker_id']]
+        else:
+            metadata.pop('geometry_result', None)
+        if complete:
+            metadata.pop('capture_supplement', None)
+        elif missing:
+            metadata['capture_supplement'] = {
+                'minimum': minimum, 'accepted_counts': counts,
+                'missing_counts': missing, 'saved_views': len(metadata['saved_views']),
+                'disconnected_ids': disconnected, 'open_group_on_resume': True,
+            }
+            metadata['capture_complete'] = False
+        try:
+            write_json(session / 'capture_metadata.json', metadata)
+        except OSError as error:
+            if not complete:
+                raise
+            print(f'Geometry saved, but could not update capture session status: {error}', file=sys.stderr, flush=True)
+    if missing:
+        print('CALIBRATION_MARKER_SUPPLEMENT=' + json.dumps({'missing_counts': missing}), flush=True)
+        print(f'有效训练图目标为每个 ID 至少 {minimum} 张。请续拍补齐：{missing}。', file=sys.stderr, flush=True)
+    return 0 if complete else 1
+
+
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -99,7 +225,7 @@ def main(argv=None):
     try:
         if args.ssh:
             return run_workflow(args, PROJECT_ROOT, marker=True)
-        config = load_config(args.config)
+        config = load_config(args.config, args.marker_references)
         select_capture_camera(config, args.camera, args.camera_intrinsics)
         marker = config['marker']
         model = marker['geometry_model']
@@ -114,17 +240,20 @@ def main(argv=None):
             session = session_path(args.session) if args.session is not None else timestamp_directory(PROJECT_ROOT / 'data', create=False)
             camera_path = session / 'camera_params.yml' if args.session is not None else config['camera_parameters']
             camera = load_camera(camera_path) if camera_path and (config['camera_parameters'] is not None or camera_path.is_file()) else None
-            if marker.get('capture_groups'):
-                print(f'候选组顺序：{marker["capture_groups"]}。同一组内保持棋盘与靶标的相对位置固定。'
-                      '空格采样，P 上一组，N 下一组，S 暂停，Q 结束。', flush=True)
-            print(f'Rotate and tilt the target; cover all {marker["expected_count"]} IDs with overlapping views. SPACE saves; Q/ESC finishes.', flush=True)
+            if config.get('targets'):
+                for target in config['targets']:
+                    print(f'参考码 {target["marker"]["reference_marker_id"]}，本棒 ID {target["marker"]["ids"]}', flush=True)
+            print(f'共 {marker["expected_count"]} 个码。同一组内保持棋盘与各导航棒的相对位置固定，移动相机拍摄。'
+                  '空格采样，P 上一组，N 下一组，S 暂停，Q 结束。', flush=True)
             captured = capture_session(config, session, camera, resume=args.session is not None)
             if not captured:
                 print('No Marker images saved.', flush=True)
                 return 0 if args.command == 'capture' else 1
             print(f'Saved {captured} images: {session}', flush=True)
             if args.command == 'capture':
-                print(f'Calibrate: python python/scripts/calibrate_marker.py calibrate --config "{config["_config_path"]}" --session "{session}"')
+                selection = f' --marker-references "{args.marker_references}"' if args.marker_references else ''
+                print(f'Calibrate: python python/scripts/calibrate.py calibrate --config "{config["_config_path"]}"'
+                      f'{selection} --session "{session}"')
                 return 0
         else:
             session = session_path(args.session)
@@ -137,6 +266,7 @@ def main(argv=None):
             metadata = json.loads(metadata_path.read_text(encoding='utf-8-sig'))
             if metadata.get('calibration_type') == 'marker_geometry':
                 camera_path = session / 'camera_params.yml'
+                validate_capture_targets(marker, metadata.get('marker', {}))
                 if metadata.get('marker', {}).get('dictionary') != config['marker']['dictionary']:
                     raise ValueError('Configured dictionary differs from the captured marker dictionary')
                 if 'capture_group' in metadata and (
@@ -159,64 +289,16 @@ def main(argv=None):
             'config': str(config['_config_path']), 'session': str(session),
             'camera_parameters': str(camera_path),
             'marker': dict(marker, geometry_model='measured_edges' if measured is not None else model),
-            'calibration': config['calibration'], 'output': config['output'],
+            'calibration': config['calibration'],
+            'output': ([target['output'] for target in config['targets']] if config.get('targets') else config['output']),
         })
         print(f'Results: {output}', flush=True)
-        views, ids, dropped, rejected = detect_session(
+        views, _, dropped, rejected = detect_session(
             session, config, camera, output / 'detections')
-        print(f'Detected target IDs: {ids}', flush=True)
+        print(f'Detected target IDs: {sorted({mid for view in views for mid in view["corners"]})}', flush=True)
         if args.command == 'detect':
             return 0
-        from .checkerboard_geometry import calibrate_board_geometry
-
-        geometry, _, reference, report = calibrate_board_geometry(
-            views, ids, marker, camera, config['calibration'], measured)
-        method = 'checkerboard_joint_measured_edges_ba' if measured is not None else 'checkerboard_joint_square_ba'
-        edges = marker_edge_lengths(geometry)
-        summary = quality_summary(report, session, dropped, rejected)
-        write_json(output / 'marker_calibration_quality.json', summary)
-        print(f'Reference ID: {reference}; marker edges (mm): {edges}', flush=True)
-        print(f'Quality checks: {summary["failed_checks"] or "PASS"}', flush=True)
-        validation = summary['validation']
-        if worst := validation['worst_image']:
-            print(f'验证总 RMS {validation["rms_px"]:.3f} px；最差图片 {worst["image"]}，RMS {worst["rms_px"]:.3f} px。', flush=True)
-        minimum = report['minimum_export_training_images_per_id']
-        accepted_counts = report['valid_training_images_per_id']
-        insufficient = dict(report.get('supplement_ids', {}))
-        insufficient.update({mid: count for mid, count in accepted_counts.items() if count < minimum})
-        if report['export_allowed']:
-            insufficient.update({mid: accepted_counts.get(mid, 0) for mid in ids if mid not in geometry})
-        if insufficient:
-            missing = {mid: max(1, minimum - count) for mid, count in insufficient.items()}
-            if metadata and metadata.get('calibration_type') == 'marker_geometry':
-                metadata['capture_supplement'] = {
-                    'minimum': minimum, 'accepted_counts': accepted_counts,
-                    'missing_counts': missing, 'saved_views': len(metadata['saved_views']),
-                    'disconnected_ids': report.get('disconnected_ids', []),
-                    'open_group_on_resume': True,
-                }
-                metadata['calibration_complete'] = False
-                metadata['capture_complete'] = False
-                write_json(metadata_path, metadata)
-            print('CALIBRATION_MARKER_SUPPLEMENT=' + json.dumps({'missing_counts': missing}), flush=True)
-            print(f'有效训练图目标为每个 ID 至少 {minimum} 张。请续拍补齐：{missing}。', file=sys.stderr, flush=True)
-            return 1
-        if not summary['passed']:
-            print('几何文件可导出。诊断检查结果见 marker_calibration_quality.json。', flush=True)
-        destination = output / config['output']['filename']
-        save_geometry(destination, geometry, reference, config,
-                      optimization_method=method,
-                      reference_marker_length_fixed=False)
-        if metadata and metadata.get('calibration_type') == 'marker_geometry':
-            metadata['calibration_complete'] = True
-            metadata.pop('capture_supplement', None)
-            metadata['geometry_result'] = str(destination)
-            try:
-                write_json(metadata_path, metadata)
-            except OSError as error:
-                print(f'Geometry saved, but could not update capture session status: {error}', file=sys.stderr, flush=True)
-        print(f'Saved geometry: {destination}', flush=True)
-        return 0
+        return solve_targets(session, metadata, config, camera, measured, output, views, dropped, rejected)
     except (ValueError, KeyError, TypeError, OSError, RuntimeError, ImportError, cv2.error) as error:
         if output is not None:
             write_json(output / 'marker_calibration_error.json', {'passed': False, 'error': str(error)})

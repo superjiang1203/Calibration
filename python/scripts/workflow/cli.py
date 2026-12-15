@@ -49,6 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--camera", choices=("galaxy", "vcamera"), help="Marker 或竖轴采集使用的相机")
     parser.add_argument("--camera-intrinsics", type=Path, help="所选相机的内参 YAML")
     parser.add_argument("--marker-edges", type=Path, help="Marker 几何标定的实测四边长 JSON")
+    parser.add_argument("--marker-references", help="同拍导航棒的参考 ID，用逗号分隔，默认全部")
     parser.add_argument("--tracking-geometry", type=Path)
     parser.add_argument("--tracking-imu-mount", type=Path, help="用于启用相机末端预览的 IMU EKF")
     parser.add_argument("--tracking-imu-port", default="auto")
@@ -117,6 +118,8 @@ def main(argv=None) -> int:
         if not isinstance(configured, dict):
             raise ValueError("Workflow configuration must be a JSON object")
         configured_mode = configured.get("mode")
+        if args.marker_references is not None and configured_mode != "marker_geometry":
+            raise ValueError("--marker-references 仅用于 Marker 几何标定。")
         if args.marker_edges and configured_mode != "marker_geometry":
             raise ValueError("--marker-edges requires a marker_geometry configuration")
         if args.marker_dictionary:
@@ -155,6 +158,8 @@ def main(argv=None) -> int:
             from ..marker_calibration.cli import main as marker_main
 
             marker_args = [args.command, "--config", str(args.config)]
+            if args.marker_references is not None:
+                marker_args.extend(["--marker-references", args.marker_references])
             if args.session is not None:
                 marker_args.extend(["--session", str(args.session)])
             if args.camera:

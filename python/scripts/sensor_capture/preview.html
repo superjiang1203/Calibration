@@ -100,6 +100,12 @@ button kbd {
 #cornerReport th { position: sticky; top: 0; background: var(--raised); }
 #cornerReport tr > :first-child { text-align: left; }
 #groupStatus { color: var(--text); }
+#rodProgress { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 228px), 1fr)); gap: 7px; margin: 6px 0 10px; }
+#rodProgress article { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 12px; font-variant-numeric: tabular-nums; }
+#rodProgress header { display: flex; justify-content: space-between; gap: 5px; }
+#rodProgress b { color: var(--accent); }
+#rodProgress progress { display: block; width: 100%; height: 5px; margin: 6px 0; accent-color: var(--accent); }
+#rodProgress small { display: block; color: var(--muted); font-size: 11px; }
 #markerSaveFeedback[data-saved="true"] { color: var(--accent); }
 #markerSaveFeedback[data-saved="false"] { color: var(--danger); }
 img { display: block; margin: 0 auto; max-width: 100%; max-height: 75vh; }
@@ -180,6 +186,7 @@ img { display: block; margin: 0 auto; max-width: 100%; max-height: 75vh; }
     <p id="previewTiming" hidden></p>
     <p id="imuAlignment" role="status" hidden></p>
 </div>
+<div id="rodProgress" hidden aria-label="各支导航棒的标定进度"></div>
 <form id="cornerSetup" hidden>
     <label for="cornerPath">确认 Galaxy 内参（执行主机）</label>
     <input id="cornerPath" required placeholder="output/…/camera_intrinsics.yml">
@@ -246,6 +253,42 @@ const trainSplit = document.querySelector('#trainSplit');
 const validationSplit = document.querySelector('#validationSplit');
 const captureSplitStatus = document.querySelector('#captureSplitStatus');
 const groupStatus = document.querySelector('#groupStatus');
+const rodProgress = document.querySelector('#rodProgress');
+function renderRodProgress(group, validation) {
+    rodProgress.hidden = !group?.targets?.length;
+    if (rodProgress.hidden) return;
+    const key = JSON.stringify([group.group, group.total_groups, group.targets, validation]);
+    if (rodProgress.dataset.key === key) return;
+    rodProgress.dataset.key = key;
+    const title = '第 ' + group.group + '/' + group.total_groups + ' 组';
+    groupStatus.textContent = validation ? '验证组 · 每支棒至少两个码，独立验证，不计入标定进度。'
+        : title + ' · 同一支棒在任一候选组合中出现至少两个码才计数。组内固定各棒和棋盘，仅移动相机。';
+    rodProgress.replaceChildren();
+    for (const target of group.targets) {
+        const panel = document.createElement('article');
+        const heading = document.createElement('header');
+        const name = document.createElement('strong');
+        name.textContent = '顶部 ID ' + target.reference_marker_id;
+        const count = document.createElement(target.ready ? 'b' : 'span');
+        count.textContent = (target.ready ? '✓ ' : '') + target.images + ' / ' + target.minimum_images + ' 张';
+        heading.append(name, count);
+        const bar = document.createElement('progress');
+        bar.max = target.minimum_images;
+        bar.value = target.images;
+        const plan = document.createElement('div');
+        plan.textContent = (target.supplemental_id == null ? '' : '补拍 ' + target.supplemental_id + ' · ')
+            + target.pair_candidates.map(ids => '[' + ids.join('、') + ']').join(' 或 ');
+        const gap = document.createElement('small');
+        const lastGroup = group.group >= group.minimum_groups;
+        const missing = Object.entries(target.missing_counts)
+            .filter(([id]) => lastGroup || target.planned_ids.includes(Number(id)));
+        const label = lastGroup ? '累计缺口' : '本组候选码累计缺口';
+        gap.textContent = missing.length ? label + '（ID × 张） ' + missing.map(([id,n]) => id + '×' + n).join('  ')
+            : lastGroup ? '各 ID 采集计数达标' : '候选码累计张数达标';
+        panel.append(heading, bar, plan, gap);
+        rodProgress.append(panel);
+    }
+}
 const markerSaveFeedback = document.querySelector('#markerSaveFeedback');
 const markerRanges = document.querySelector('#markerRanges');
 const previewTiming = document.querySelector('#previewTiming');
@@ -683,7 +726,8 @@ async function refresh() {
                     ? '— 表示需要更多有效视角或当前观测未通过检查' : '';
             markerRanges.textContent = ['码心到相机', ...values, hint].filter(Boolean).join(' · ');
         }
-        if (group) {
+        renderRodProgress(group, split?.split === 'test');
+        if (group && !group.targets?.length) {
             const pools = group.pair_candidates?.length ? group.pair_candidates : [group.planned_ids || []];
             const choices = pools.filter(pool => pool.length).map(pool => `[${pool.join('、')}]`).join(' 或 ');
             const missing = Object.entries(group.missing_counts || {})

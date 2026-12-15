@@ -36,12 +36,34 @@ PREVIEW_PROFILES = {"galaxy": "configs/cameras/galaxy.json",
                     "vcamera": "configs/cameras/vcamera_color.json"}
 CAPTURE_TYPES = {"marker": "marker_geometry", "pivot": "marker_pivot"}
 CAPTURE_OPTIONS = {
-    "marker": ("preset", "camera", "camera_intrinsics", "marker_edges"),
+    "marker": ("preset", "camera", "camera_intrinsics", "marker_edges", "marker_references"),
     "pivot": ("preset", "camera", "camera_intrinsics", "geometry", "pivot_imu_mount", "imu_port"),
 }
 PATH_FIELDS = {"preset", "session", "calibration_dir", "geometry", "intrinsics",
                "frame", "camera_intrinsics", "factory_output", "imu_port", "camera", "imu_source", "marker_dictionary",
-               "pivot_imu_mount", "tracking_imu_mount", "tracking_imu_mode", "marker_edges"}
+               "pivot_imu_mount", "tracking_imu_mount", "tracking_imu_mode", "marker_edges", "marker_references"}
+
+
+def marker_presets():
+    """Offer bundled marker profiles without requiring camera SDKs on the Studio host."""
+    configs = {}
+    for path in sorted((PROJECT_ROOT / "configs/markers").glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("mode") == "marker_geometry":
+            configs[path.resolve()] = data
+    choices = {}
+    for path, data in configs.items():
+        try:
+            targets = [configs[(path.parent / name).resolve()] for name in data.get("target_configs", [])]
+            refs = [str(t["marker"]["reference_marker_id"]) for t in targets]
+            title = f"多棒同拍 · {' / '.join(refs)}" if refs else data["output"]["instrument"]["display_name"]
+            choices[path.relative_to(PROJECT_ROOT).as_posix()] = {"title": title, "references": refs}
+        except (KeyError, TypeError, ValueError):
+            continue
+    return choices
 
 
 def launch_studio_browser(url, profile):
@@ -163,6 +185,8 @@ def find_capture_resume(mode, root, list_names, read_metadata, saved=None):
         remaining = {} if capture_complete else marker_supplement_counts(metadata.get("capture_supplement"))
         result = dict(saved or {}, session=str(path),
                       capture_complete=capture_complete)
+        if mode == "marker":
+            result["marker_references"] = metadata.get("marker_references", "")
         if remaining:
             result["missing_counts"] = remaining
         else:
@@ -268,6 +292,11 @@ class Studio:
     def set_capture_resume(self, mode, resume, completed_sessions=()):
         self.capture_resumes[mode] = resume
         self.resume_revisions[mode] += 1
+        if self.recent and mode == "marker":
+            try:
+                self.recent.save_capture_resume(mode, resume, completed_sessions)
+            except OSError as error:
+                self.logs.append(f"无法保存导航棒续采选项：{error}")
 
     @staticmethod
     def same_capture_session(a, b):
@@ -303,7 +332,7 @@ class Studio:
     def start(self, mode, *, command=None, session=None, calibration_dir=None,
               preset=None, geometry=None, intrinsics=None, frame=None, camera=None,
               camera_intrinsics=None, factory_output=None, imu_source=None, imu_port=None, marker_dictionary=None,
-              pivot_imu_mount=None, tracking_imu_mount=None, marker_edges=None):
+              pivot_imu_mount=None, tracking_imu_mount=None, marker_edges=None, marker_references=None):
         with self.lock:
             if self.closing:
                 raise ValueError("工作台正在退出。")
@@ -320,6 +349,9 @@ class Studio:
                     raise ValueError("请输入有效路径")
             if marker_edges is not None and not (mode == "marker" and command in ("run", "calibrate")):
                 raise ValueError("实测边长只用于 Marker 几何求解。")
+            if marker_references is not None and (mode != "marker" or not isinstance(marker_references, str)
+                    or not re.fullmatch(r"[0-9]+(?:,[0-9]+)*", marker_references)):
+                raise ValueError("请在 Marker 几何标定中选择至少一支导航棒。")
             offline = command in ("calibrate", "verify", "detect")
             if offline and not session:
                 raise ValueError("请输入已有采集会话路径")
@@ -445,6 +477,8 @@ class Studio:
                     arguments.extend(("--calibration-dir", calibration_dir))
                 if marker_edges:
                     arguments.extend(("--marker-edges", marker_edges))
+                if marker_references:
+                    arguments.extend(("--marker-references", marker_references))
                 if mode == "pivot":
                     arguments.extend(("--pivot-geometry", geometry.strip()))
                     if pivot_imu_mount:
@@ -504,7 +538,9 @@ class Studio:
                     self.logs.append(f"相机预览选项保存失败：{error}")
             if mode == "marker" and command in ("run", "calibrate") and self.recent:
                 try:
-                    self.recent.save_fields(mode, {"marker_edges": marker_edges or ""})
+                    self.recent.save_fields(mode, {"preset": preset or self.config[mode],
+                                                  "marker_references": marker_references or "",
+                                                  "marker_edges": marker_edges or ""})
                 except OSError as error:
                     self.logs.append(f"Marker 边长选项保存失败：{error}")
             self.phase = "solve" if offline else None
@@ -520,6 +556,7 @@ class Studio:
                     "pivot_imu_mount": pivot_imu_mount or "",
                     "imu_port": (imu_port or "auto") if pivot_imu_mount else "",
                     "marker_edges": marker_edges or "",
+                    "marker_references": marker_references or "",
                 }
                 self.capture_options = {key: options[key] for key in CAPTURE_OPTIONS[mode]}
             Thread(target=self.monitor, args=(process,), daemon=True).start()
@@ -672,6 +709,7 @@ def main(argv=None):
                 self.send(200, json.dumps({
                     "target": args.ssh or "本机", "presets": {**PREVIEW_PROFILES, **studio.config},
                     "recent_paths": recent.read(),
+                    "marker_presets": marker_presets(),
                 }).encode(), "application/json")
             else:
                 self.send_error(404)
@@ -692,7 +730,7 @@ def main(argv=None):
                     if not isinstance(options, dict) or options.keys() - {
                         "command", "session", "calibration_dir", "preset", "geometry", "intrinsics", "frame",
                         "camera", "camera_intrinsics", "factory_output", "imu_source", "imu_port", "marker_dictionary",
-                        "pivot_imu_mount", "tracking_imu_mount", "marker_edges",
+                        "pivot_imu_mount", "tracking_imu_mount", "marker_edges", "marker_references",
                     }:
                         raise ValueError("任务参数无效")
                     studio.start(self.path.removeprefix("/start/"), **options)

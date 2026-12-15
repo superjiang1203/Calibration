@@ -151,6 +151,8 @@ def run_workflow(args, root, *, marker=False):
         command_args.extend(("--camera", camera))
     if dictionary := getattr(args, "marker_dictionary", None):
         command_args.extend(("--marker-dictionary", dictionary))
+    if getattr(args, "marker_references", None) is not None:
+        command_args.extend(("--marker-references", args.marker_references))
     return run_calibration(args, root, command_args, script=script)
 
 

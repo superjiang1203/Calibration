@@ -1,0 +1,44 @@
+{
+  "schema_version": 2,
+  "mode": "marker_geometry",
+  "sensor_config": "../cameras/galaxy.json",
+  "camera_parameters": "../../output/20261203_100133_295471/camera_intrinsics.yml",
+  "marker": {
+    "dictionary": "DICT_4X4_100",
+    "expected_count": 9,
+    "ids": [23, 22, 21, 20, 19, 18, 17, 16, 15],
+    "reference_marker_id": 23,
+    "capture_groups": [
+      [23, 22, 21, 16],
+      [22, 21, 16],
+      [21, 16, 15],
+      [23, 20, 18],
+      [20, 19, 18],
+      [19, 18, 17]
+    ],
+    "geometry_model": "square",
+    "checkerboard": {
+      "pattern_cols": 11,
+      "pattern_rows": 8,
+      "square_size_mm": 35.0
+    }
+  },
+  "calibration": {
+    "min_groups": 6,
+    "min_group_views": 10,
+    "max_board_pnp_rmse_px": 0.5
+  },
+  "output": {
+    "filename": "double_cube_15_23_geometry.yaml",
+    "instrument": {
+      "id": "calibrated-double-cube-15-23",
+      "display_name": "双立方体靶标 ID 15–23",
+      "enabled": true,
+      "sort_order": 103,
+      "model": "marked_object",
+      "marker_dictionary": "DICT_4X4_100",
+      "kind": "navigation_stick"
+    },
+    "tip_offset": [0.0, 0.0, 0.0]
+  }
+}

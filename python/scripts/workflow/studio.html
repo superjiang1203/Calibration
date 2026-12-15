@@ -57,6 +57,9 @@ main { display: grid; align-content: start; gap: 12px; padding: 18px 22px; min-w
 .field-set { display: flex; flex-wrap: wrap; gap: 8px 14px; min-width: 0; padding-inline-start: 12px; border-inline-start: 1px solid var(--border); }
 .field { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 8px; flex: 1 1 410px; min-width: 0; }
 .field.select-field { flex-basis: 235px; }
+.rod-choice { display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 7px; cursor: pointer; }
+.rod-choice:has(:checked) { border-color: #28504a; color: var(--accent); background: var(--accent-surface); }
+.rod-choice input { width: 15px; min-height: 15px; margin: 0; accent-color: var(--accent); }
 .field > span { white-space: nowrap; font-size: 13px; }
 input, select { width: 100%; min-width: 0; min-height: 34px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--base); color: var(--text); font: inherit; }
 input { font: 12px var(--mono); }
@@ -248,9 +251,14 @@ let exiting = false;
 const captureModes = ['marker', 'pivot'];
 const captureSessionEdited = {};
 const values = Object.fromEntries(Object.keys(modes).map(mode => [mode, {}]));
+let markerPresets = {};
+function currentMarkerPreset() {
+    const path = (values.marker.preset || '').replaceAll('\\', '/');
+    return Object.keys(markerPresets).find(key => path === key || path.endsWith('/' + key));
+}
 function restoreCaptureSession(mode, next, previous) {
     if (!next || (captureSessionEdited[mode] && values[mode].session !== previous?.session)) return;
-    const fields = ['session', 'preset', 'camera', 'camera_intrinsics'];
+    const fields = ['session', 'preset', 'camera', 'camera_intrinsics', 'marker_references'];
     if (mode === 'marker' && typeof next.marker_edges === 'string') {
         fields.push('marker_edges');
         values[mode].marker_shape = next.marker_edges ? 'measured' : '';
@@ -259,6 +267,7 @@ function restoreCaptureSession(mode, next, previous) {
     for (const key of fields) {
         if (typeof next[key] === 'string') values[mode][key] = next[key];
     }
+    if (mode === 'marker' && currentMarkerPreset()) values.marker.preset = currentMarkerPreset();
 }
 let galaxyIntrinsicsPreset = 'configs/intrinsics/galaxy.json';
 function renderPanel() {
@@ -275,6 +284,8 @@ function renderPanel() {
         : useFactoryImu ? ['camera', 'imu_source', 'geometry']
         : cameraOverride === 'galaxy' ? [...mode.fields, 'camera_intrinsics'] : mode.fields;
     const measuredEdges = selected === 'marker' && values.marker.marker_shape === 'measured';
+    const markerPreset = selected === 'marker' && currentMarkerPreset();
+    const references = markerPresets[markerPreset]?.references || [];
     const visibleFields = selected === 'marker' && !measuredEdges ? fields.filter(key => key !== 'marker_edges')
         : imuPage && values[selected].imu_source === 'rion_imu406'
         ? [...fields, 'imu_port', ...(selected === 'imu_calibration' ? ['session'] : [])]
@@ -293,9 +304,8 @@ function renderPanel() {
     byId('modeHelp').textContent = factoryMode ? 'Vcamera 使用 SDK 出厂内参。可打开 RGB 预览，或导出当前采集模式的内参 YAML。'
         : selectedCamera === 'vcamera' && (cameraOverride || useFactoryImu) ? mode.help + ' Vcamera 内参由 SDK 自动读取。' : mode.help;
     byId('modeHelp').textContent += resumeHint;
-    if (measuredEdges) {
-        byId('modeHelp').textContent += ' 实测模式求解时需要填写当前导航棒的四边长 JSON。';
-    }
+    if (references.length) byId('modeHelp').textContent += ' 勾选同拍的导航棒，按顶部参考 ID 区分。各棒独立计数、分别导出。';
+    if (measuredEdges) byId('modeHelp').textContent += ' 实测模式需要一份包含所选导航棒全部 ID 的四边长 JSON。';
     function renderField(key) {
         const [title, hint] = inputs[key];
         const label = document.createElement('label');
@@ -318,6 +328,27 @@ function renderPanel() {
         label.title = fieldTitle;
         field.setAttribute('aria-label', fieldTitle);
         label.append(name, field);
+        if (key === 'preset' && selected === 'marker') {
+            const select = document.createElement('select');
+            select.setAttribute('aria-label', '导航棒方案');
+            for (const [path, profile] of Object.entries(markerPresets)) {
+                select.add(new Option(profile.title, path));
+            }
+            select.add(new Option('自定义配置路径', ''));
+            select.value = markerPreset || '';
+            select.title = select.value;
+            select.onchange = () => {
+                Object.assign(values.marker, {preset: select.value, marker_references: '', session: '',
+                    marker_shape: '', marker_edges: ''});
+                captureSessionEdited.marker = true;
+                renderPanel();
+            };
+            if (markerPreset) label.replaceChildren(name, select);
+            else {
+                label.insertBefore(select, field);
+                label.style.gridTemplateColumns = 'max-content minmax(110px, 1fr) minmax(120px, 2fr)';
+            }
+        }
         if (key === 'camera') {
             const defaultName = ['marker', 'pivot'].includes(selected) ? '使用任务配置' : 'Galaxy 灰度';
             field.add(new Option(defaultName, ''));
@@ -379,6 +410,29 @@ function renderPanel() {
         const fields = document.createElement('div');
         fields.className = 'field-set';
         fields.append(...visible.map(renderField));
+        if (references.length && visible.includes('preset')) {
+            const checked = values.marker.marker_references?.split(',') || [];
+            const choices = references.map(ref => {
+                const label = document.createElement('label');
+                label.className = 'rod-choice';
+                const input = document.createElement('input');
+                input.type = 'checkbox';
+                input.value = ref;
+                input.checked = !values.marker.marker_references || checked.includes(ref);
+                input.onchange = () => {
+                    const active = choices.filter(box => box.checked);
+                    if (!active.length) {
+                        input.checked = true;
+                        return;
+                    }
+                    values.marker.marker_references = active.map(box => box.value).join(',');
+                    captureSessionEdited.marker = true;
+                };
+                label.append(input, '顶部 ' + ref);
+                fields.append(label);
+                return input;
+            });
+        }
         section.append(heading, fields);
         return [section];
     });
@@ -394,6 +448,7 @@ function renderPanel() {
         const overrideCapture = cameraOverride && ['run', 'capture'].includes(command);
         const requiresMeasuredEdges = measuredEdges && ['run', 'calibrate'].includes(command);
         if (overrideCapture && selectedCamera === 'galaxy') required.push('camera_intrinsics');
+        if (selected === 'marker') required.push('preset');
         if (command === 'capture' && previewEkf) {
             required.push('geometry', 'tracking_imu_mount');
             if (selected === 'galaxy') required.push('intrinsics');
@@ -406,6 +461,11 @@ function renderPanel() {
                 return;
             }
             const payload = {command};
+            if (references.length) {
+                const active = [...document.querySelectorAll('.rod-choice input:checked')];
+                if (!active.length) return;
+                payload.marker_references = active.map(input => input.value).join(',');
+            }
             if (requiresMeasuredEdges) payload.marker_edges = values.marker.marker_edges.trim();
             if (selectedCamera && (overrideCapture || factoryMode || imuPage)) payload.camera = selectedCamera;
             const usePreset = mode.fields.includes('preset') && command !== 'devices';
@@ -596,7 +656,8 @@ async function refresh() {
 }
 
 renderPanel();
-fetch('/presets').then(response => response.json()).then(({target, presets, recent_paths}) => {
+fetch('/presets').then(response => response.json()).then(({target, presets, recent_paths, marker_presets}) => {
+    markerPresets = marker_presets || {};
     byId('target').textContent = target;
     for (const mode of Object.keys(modes)) {
         for (const [key, value] of Object.entries(recent_paths?.[mode] || {})) {
@@ -604,6 +665,10 @@ fetch('/presets').then(response => response.json()).then(({target, presets, rece
         }
         const preset = presets[mode];
         if (typeof preset === 'string') values[mode].preset ??= preset;
+    }
+    // Older Studio versions remembered a measured-edge file without the matching rod.
+    if (currentMarkerPreset() && markerPresets[currentMarkerPreset()].references.length && !recent_paths?.marker?.preset) {
+        values.marker.marker_edges = '';
     }
     values.marker.marker_shape ??= values.marker.marker_edges ? 'measured' : '';
     for (const mode of captureModes) restoreCaptureSession(mode, state[mode + '_resume']);

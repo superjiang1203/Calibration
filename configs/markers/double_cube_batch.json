@@ -1,0 +1,10 @@
+{
+  "schema_version": 2,
+  "mode": "marker_geometry",
+  "target_configs": [
+    "double_cube_33_35_49_54.json",
+    "double_cube_24_32.json",
+    "double_cube_15_23.json",
+    "double_cube_6_14.json"
+  ]
+}

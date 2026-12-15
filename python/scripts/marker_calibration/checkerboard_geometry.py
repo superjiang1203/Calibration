@@ -26,8 +26,8 @@ REFERENCE = 84
 MIN_AREA_RATIO = 0.25
 
 
-def calibrate_board_geometry(views, ids, marker, camera, options, measured=None):
-    """Filter complete checkerboards by pose quality before fitting any geometry."""
+def prepare_board_views(views, marker, camera, options):
+    """Detect and qualify the common checkerboard once per image, before splitting targets."""
     spec = marker["checkerboard"]
     pattern = (spec["pattern_cols"], spec["pattern_rows"])
     board = b.object_board(pattern, spec["square_size_mm"])
@@ -47,6 +47,11 @@ def calibrate_board_geometry(views, ids, marker, camera, options, measured=None)
             continue
         frames.append(dict(view, board=pixels, camera=pose, board_inliers=inliers))
     print(f'棋盘全角点 RMS 上限 {b.board_rms_limit(options):g} px，保留 {len(frames)}/{len(views)} 张。', flush=True)
+    return board, frames, dropped
+
+
+def calibrate_board_geometry(views, ids, marker, camera, options, measured=None):
+    board, frames, dropped = prepare_board_views(views, marker, camera, options)
     geometry, lengths, reference, report = fit_board_geometry(frames, ids, marker, board, camera, options, measured)
     report["dropped_frames"] = dropped + report["dropped_frames"]
     return geometry, lengths, reference, report

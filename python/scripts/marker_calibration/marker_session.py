@@ -16,7 +16,8 @@ from ..session_storage import sensor_image_directories, utc_now_iso, write_image
 from ..sensor_capture.preview import CaptureView
 from ..sensor_intrinsics.detection import prepare_gray8
 from .geometry import MIN_EXPORT_MARKER_IMAGES
-from .marker_io import create_detector, detect, detect_gray, detection_gray, refine_marker_corners
+from .marker_io import (create_detector, detect, detect_gray, detection_gray, refine_marker_corners,
+                        validate_capture_targets)
 
 
 class StableLabels:
@@ -59,6 +60,8 @@ class CaptureGroups:
         self.reference = marker['reference_marker_id']
         layout = metadata.get('marker', marker)
         self.plan = layout.get('capture_groups')
+        self.targets = layout.get('targets', [])
+        self.target_ids = {target['reference_marker_id']: set(target['ids']) for target in self.targets}
         self.layers = layout.get('capture_layers')
         self.side_ring = layout.get('capture_side_ring')
         self.options = options
@@ -93,14 +96,64 @@ class CaptureGroups:
         self.metadata['capture_group'] = index
         self.center_cache_key = None
 
-    def supplemental_plan(self, missing):
+    @staticmethod
+    def _candidate_pools(index, planned):
+        # The two end faces of the four-ID opening group cannot form a pair.
+        return [planned[:3], planned[1:]] if index == 0 and len(planned) == 4 else [planned]
+
+    def _supplement_for(self, missing, plan):
         target = max(missing, key=lambda mid: (missing[mid], -mid))
-        neighbors = list(dict.fromkeys(mid for group in self.plan if target in group
-                                       for mid in group if mid != target))
+        neighbors = list(dict.fromkeys(mid for index, group in enumerate(plan)
+                                       for pool in self._candidate_pools(index, group) if target in pool
+                                       for mid in pool if mid != target))
         disconnected = set(self.metadata.get('capture_supplement', {}).get('disconnected_ids', []))
         if target in disconnected:
             neighbors.sort(key=lambda mid: mid in disconnected)
         return {'id': target, 'candidates': [target, *neighbors[:2]]}
+
+    def supplemental_plan(self, missing):
+        if not self.targets:
+            if missing:
+                return self._supplement_for(missing, self.plan)
+            groups = self.plan + [entry['candidates'] for entry in self.metadata.get('capture_extra_groups', [])]
+            return {'id': None, 'candidates': groups[self.index][:3]}
+
+        # A single extra placement can cover one deficient face per rod simultaneously.
+        targets = []
+        for target in self.targets:
+            deficits = {mid: missing[mid] for mid in target['ids'] if mid in missing}
+            if missing and not deficits:
+                continue
+            entry = (self._supplement_for(deficits, target['capture_groups']) if deficits
+                     else {'id': None, 'candidates': target['ids']})
+            targets.append(dict(entry, reference_marker_id=target['reference_marker_id']))
+        return {'id': None, 'targets': targets, 'candidates': [mid for t in targets for mid in t['candidates']]}
+
+    def _target_status(self, extras, missing, minimum):
+        if self.index < len(self.plan):
+            active = [{'reference_marker_id': t['reference_marker_id'], 'id': None,
+                       'candidates': t['capture_groups'][self.index]} for t in self.targets]
+        else:
+            active = extras[self.index - len(self.plan)]['targets']
+        frame_counts = Counter((r.get('capture_group', r['group']), ref)
+                               for r in self.metadata['saved_views'] if r['split'] == 'train'
+                               for ref in r['target_references'])
+        ready_groups = sum(all(frame_counts[i, ref] >= self.options['min_group_views'] for ref in self.target_ids)
+                           for i in range(len(self.plan)))
+        progress = []
+        for entry in active:
+            ref, planned = entry['reference_marker_id'], entry['candidates']
+            if entry['id'] is not None:
+                pairs = [[entry['id'], mid] for mid in planned if mid != entry['id']]
+            else:
+                pairs = self._candidate_pools(self.index, planned)
+            count = frame_counts[self.index, ref]
+            progress.append({
+                'reference_marker_id': ref, 'images': count, 'minimum_images': minimum, 'ready': count >= minimum,
+                'planned_ids': planned, 'pair_candidates': pairs, 'supplemental_id': entry['id'],
+                'missing_counts': {mid: n for mid, n in missing.items() if mid in self.target_ids[ref]},
+            })
+        return progress, ready_groups
 
     def planned_status(self):
         saved = self.metadata['saved_views']
@@ -120,20 +173,24 @@ class CaptureGroups:
         groups = self.plan + [entry['candidates'] for entry in extras]
         minimum = self.options['min_group_views'] if self.index < len(self.plan) else 1
         planned = groups[self.index]
-        if len(planned) == 4 and self.index == 0:
-            pairs = [planned[:3], planned[1:]]
-        else:
-            pairs = [planned]
         group_images = len(self.records(self.index, 'train'))
-        ready = group_images >= minimum
-        ready_groups = sum(len(self.records(i, 'train')) >= self.options['min_group_views']
-                           for i in range(len(self.plan)))
-        total_train = sum(record['split'] == 'train' for record in saved)
+        if self.targets:
+            progress, ready_groups = self._target_status(extras, missing, minimum)
+            pairs = [pool for t in progress for pool in t['pair_candidates']]
+            optional = self.index >= len(self.plan) and all(t['supplemental_id'] is None for t in progress)
+            ready = bool(group_images) if optional else all(t['ready'] for t in progress)
+            total_train = min(sum(r['split'] == 'train' and ref in r['target_references'] for r in saved)
+                              for ref in self.target_ids)
+        else:
+            pairs = self._candidate_pools(self.index, planned)
+            ready = group_images >= minimum
+            ready_groups = sum(len(self.records(i, 'train')) >= self.options['min_group_views']
+                               for i in range(len(self.plan)))
+            total_train = sum(record['split'] == 'train' for record in saved)
         next_plan = groups[self.index + 1] if self.index + 1 < len(groups) else []
-        extra = None
-        if not next_plan and ready:
-            extra = self.supplemental_plan(missing) if missing else {'id': None, 'candidates': planned[:3]}
+        extra = self.supplemental_plan(missing) if not next_plan and ready else None
         return {
+            **({'targets': progress} if self.targets else {}),
             'group': self.index + 1, 'images': group_images, 'minimum_images': minimum,
             'minimum_groups': len(self.plan), 'ready_groups': ready_groups, 'total_groups': len(groups),
             'ready': ready, 'can_previous': self.index > 0,
@@ -286,14 +343,29 @@ class CaptureGroups:
         corners, _ = detect(image, detector)
         visible = {mid: corners[mid] for mid in sorted(self.ids & corners.keys())}
         status = self.status()
+        references = []
+        if self.targets:
+            # Never combine one face on one rod with one face on another rod.
+            if split == 'test':
+                references = [ref for ref, ids in self.target_ids.items() if len(ids & visible.keys()) >= 2]
+            else:
+                references = [t['reference_marker_id'] for t in status['targets']
+                              if any(len(set(pool) & visible.keys()) >= 2 for pool in t['pair_candidates'])]
+            if not references:
+                if split == 'test':
+                    raise ValueError('验证图中至少有一支导航棒需要同时看到两个码。')
+                raise ValueError('请让至少一支导航棒的同一候选组合中有两个码同时可见。')
+            allowed = set().union(*(self.target_ids[ref] for ref in references))
+            visible = {mid: corners[mid] for mid in visible if mid in allowed}
         if split == 'test':
             if len(visible) < 2:
                 raise ValueError('验证图片至少需要两个靶标码。')
             return {'group': self.metadata.get('capture_placement', self.index),
                     'capture_group': self.index, 'ids': list(visible),
+                    **({'target_references': references} if self.targets else {}),
                     'ids_source': 'full_resolution', 'split': split}
         if self.plan:
-            if not any(len(set(pool) & visible.keys()) >= 2 for pool in status['pair_candidates']):
+            if not self.targets and not any(len(set(pool) & visible.keys()) >= 2 for pool in status['pair_candidates']):
                 raise ValueError(f'每帧需要在任一候选组合内拍到至少两个码：{status["pair_candidates"]}。')
         elif status['planned_ids'] and not (self.layers and self.index == 0):
             visible = {mid: points for mid, points in visible.items() if mid in status['planned_ids']}
@@ -313,6 +385,33 @@ class CaptureGroups:
         normalized = cv2.undistortPoints(corner_pixels.reshape(-1, 1, 2), self.k, self.d).reshape(-1, 2)
         world_rays = (np.c_[normalized, np.ones(len(normalized))] @ pose[:3, :3]).reshape(-1, 4, 3)
         corner_rays = dict(zip(measured, world_rays))
+        if self.targets:
+            rejected = []
+            for ref in references.copy():
+                previous = [r for r in records if ref in r['target_references']]
+                rays = {str(mid): measured[str(mid)] for mid in self.target_ids[ref] & visible.keys()}
+                try:
+                    self._check_motion(previous, position, rays, corner_rays)
+                except ValueError as error:
+                    rejected.append(f'参考码 {ref}：{error}')
+                    references.remove(ref)
+                    for mid in self.target_ids[ref] & visible.keys():
+                        del visible[mid], measured[str(mid)], corner_rays[str(mid)]
+            if not references:
+                raise ValueError('；'.join(rejected))
+        else:
+            self._check_motion(records, position, measured, corner_rays)
+        return {
+            'group': self.metadata.get('capture_placement', self.index), 'capture_group': self.index,
+            'ids': list(visible), 'ids_source': 'full_resolution',
+            **({'target_references': references} if self.targets else {}),
+            'split': split,
+            'rays': measured, 'board_rotation': pose[:3, :3].tolist(),
+            'camera_position': position.tolist(),
+            'corner_rays': {mid: rays.tolist() for mid, rays in corner_rays.items()},
+        }
+
+    def _check_motion(self, records, position, measured, corner_rays):
         epipolar_errors = []
         for record in records:
             overlap = measured.keys() & record['rays'].keys()
@@ -330,14 +429,6 @@ class CaptureGroups:
                 epipolar_errors.extend(distances * min(self.k[0, 0], self.k[1, 1]))
         if epipolar_errors and np.median(epipolar_errors) > self.options['max_validation_rmse_px']:
             raise ValueError('Target position appears to have changed. Restore it or start a new group when ready')
-        return {
-            'group': self.metadata.get('capture_placement', self.index), 'capture_group': self.index,
-            'ids': list(visible), 'ids_source': 'full_resolution',
-            'split': split,
-            'rays': measured, 'board_rotation': pose[:3, :3].tolist(),
-            'camera_position': position.tolist(),
-            'corner_rays': {mid: rays.tolist() for mid, rays in corner_rays.items()},
-        }
 
     def triangulate_markers(self, records):
         key = self.metadata.get('capture_placement', self.index), len(records)
@@ -453,6 +544,8 @@ def _capture_session(config, session, camera, resume, view):
                 'capture_split': 'train'}
     if config.get('_config_path'):
         metadata['capture_config'] = str(config['_config_path'])
+    if config.get('_marker_references'):
+        metadata['marker_references'] = config['_marker_references']
     if 'pivot_imu_setup' in config:
         metadata['pivot_imu_setup'] = config['pivot_imu_setup']
     if resume:
@@ -499,6 +592,8 @@ def _capture_session(config, session, camera, resume, view):
         saved_marker = metadata['marker']
         current_marker = config['marker']
         capture_keys = ('dictionary', 'expected_count', 'ids', 'reference_marker_id', 'checkerboard')
+        if resume:
+            validate_capture_targets(current_marker, saved_marker)
         if resume and any(saved_marker.get(key) != current_marker.get(key) for key in capture_keys):
             raise ValueError('Resume requires the same marker and checkerboard settings')
         if resume and 'capture_group' not in metadata:
@@ -544,7 +639,10 @@ def _capture_session(config, session, camera, resume, view):
         view.group_status = groups.status()
         metadata['capture_complete'] = view.group_status['complete']
         metadata['capture_paused'] = False
-        if groups.plan:
+        if groups.targets:
+            view.log(f'{len(groups.targets)} 支导航棒共用一张原图，各棒独立计数。每支棒在本组同一候选组合内至少出现两个码才计入，'
+                     f'基础组每支棒至少 {groups.options["min_group_views"]} 张。同组内保持各棒与棋盘的相对位置固定。')
+        elif groups.plan:
             view.log(f'第 {groups.index + 1} 组。每张图至少拍到同一候选组合内的两个码，每组至少 '
                      f'{view.group_status["minimum_images"]} 张。每组内保持棋盘与靶标相对位置固定。')
         if resume:
@@ -658,19 +756,27 @@ def _capture_session(config, session, camera, resume, view):
                 raise ValueError('Live image dimensions do not match camera calibration')
             preview, corners, duplicates = live_preview(image, detector, label_state=label_state)
             lines = [f'SPACE: save   Q/ESC: finish   Saved: {len(paths)}',
-                     f'T: calibration   V: validation   Current: {metadata["capture_split"]}',
-                     f'Preview IDs: {sorted(corners)}', f'Observed IDs: {dict(sorted(seen.items()))}']
+                     f'T: calibration   V: validation   Current: {metadata["capture_split"]}']
+            if not groups or not groups.targets:
+                lines += [f'Preview IDs: {sorted(corners)}', f'Observed IDs: {dict(sorted(seen.items()))}']
             if groups:
                 status = view.group_status
                 if metadata['capture_split'] == 'train' and last_frame >= next_distance_update:
                     view.marker_distances = groups.live_distances(image, preview, corners)
                     next_distance_update = last_frame + 0.5
-                lines += [
-                    f'Group {status["group"]}: {status["images"]} saved   Ready groups: '
-                    f'{status["ready_groups"]}/{status["minimum_groups"]}',
-                    f'Missing overall: {status["missing"]}   Bridge IDs: {status["bridge"]}',
-                ]
-                if groups.plan:
+                lines.append(f'Group {status["group"]}: {status["images"]} saved   Ready groups: '
+                             f'{status["ready_groups"]}/{status["minimum_groups"]}')
+                if not groups.targets:
+                    lines.append(f'Missing overall: {status["missing"]}   Bridge IDs: {status["bridge"]}')
+                if groups.targets:
+                    # Per-marker counts live in the Studio panel. Keep only a short per-rod hint on the image.
+                    for t in status['targets']:
+                        ref = t['reference_marker_id']
+                        visible = sorted(groups.target_ids[ref] & corners.keys())
+                        pools = ' or '.join(str(pool) for pool in t['pair_candidates'])
+                        hint = f'pick 2 from {pools}' if metadata['capture_split'] == 'train' else 'any 2 on this rod'
+                        lines.append(f'Rod {ref}  {t["images"]}/{t["minimum_images"]} train | {hint} | seen {visible}')
+                elif groups.plan:
                     lines.append(f'Pick >=2 from one pool: {status["pair_candidates"]}')
                     lines.append(f'Training images still needed: {status["missing_counts"]}')
                     lines.append('P: previous   N: next / supplement   S: pause')
@@ -679,7 +785,7 @@ def _capture_session(config, session, camera, resume, view):
                 if status['complete']:
                     lines.append('Q/ESC: finish capture')
                 if status['can_advance']:
-                    next_ids = f' {status["next_ids"]}' if status['next_ids'] else ''
+                    next_ids = f' {status["next_ids"]}' if status['next_ids'] and not groups.targets else ''
                     lines.append(f'N: next group{next_ids}, then move target')
                 elif not status['planned_ids']:
                     lines.append(f'Show top {groups.reference} + side' if not groups.index else
@@ -690,8 +796,9 @@ def _capture_session(config, session, camera, resume, view):
                     lines.append('Marker range (mm): ' + ' / '.join(ranges))
                 if not view.web and view.marker_save_feedback and not view.marker_save_feedback['saved']:
                     lines.append('Last shot rejected. See terminal for reason.')
-                for mid, (train, test, angle) in groups.coverage(groups.index).items():
-                    lines.append(f'{mid}: train {train}, holdout {test}, spread {angle:.1f} deg')
+                if not groups.targets:
+                    for mid, (train, test, angle) in groups.coverage(groups.index).items():
+                        lines.append(f'{mid}: train {train}, holdout {test}, spread {angle:.1f} deg')
             if duplicates:
                 lines.append(f'Duplicate IDs rejected: {duplicates}')
             for i, line in enumerate(lines):
@@ -760,6 +867,7 @@ def _capture_session(config, session, camera, resume, view):
                                                     frame_host_timestamp_us=timestamps['marker_camera']))
                 metadata['calibration_complete'] = False
                 metadata.pop('geometry_result', None)
+                metadata.pop('geometry_results', None)
                 if groups:
                     view.group_status = groups.status()
                     metadata['capture_complete'] = view.group_status['complete']
@@ -770,7 +878,10 @@ def _capture_session(config, session, camera, resume, view):
                 if len(paths) == 1:
                     print(f'Capture session: {session}', flush=True)
                 if groups or pivot:
-                    view.marker_save_feedback = {'saved': True, 'message': f'已保存 {relative}'}
+                    message = f'已保存 {relative}'
+                    if 'target_references' in record:
+                        message += f'，计入参考码为 {record["target_references"]} 的导航棒。'
+                    view.marker_save_feedback = {'saved': True, 'message': message}
                 view.log(f'Saved {relative}: IDs={record["ids"]}; group={record["split"]}; counts={dict(sorted(seen.items()))}')
                 if groups and record['split'] == 'train':
                     status = view.group_status
