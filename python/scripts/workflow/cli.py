@@ -38,8 +38,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         epilog="Vcamera diagnostics: inspect-vcamera --help",
         description="通过配置选择传感器内外参或靶标几何标定；数据和结果自动保存在时间戳目录。")
-    parser.add_argument("command", nargs="?", default="run", choices=("run", "capture", "calibrate", "verify", "detect"),
-                        help="run=采集后标定；capture=只采集；calibrate=使用现有数据；verify=传感器参数验证；detect=靶标角点识别")
+    parser.add_argument("command", nargs="?", default="run", choices=("run", "capture", "calibrate", "verify", "detect", "validate-marker"),
+                        help="run=采集后标定；capture=只采集；calibrate=使用现有数据；verify=复核已有结果；validate-marker=新拍几何验证组；detect=靶标角点识别")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
                         help=f"标定配置 JSON，默认 {DEFAULT_CONFIG.relative_to(PROJECT_ROOT).as_posix()}")
     parser.add_argument("--session", type=Path,
@@ -93,11 +93,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(arguments)
     if args.command in ("calibrate", "verify", "detect") and args.session is None:
         parser.error(f"{args.command} requires --session <capture directory>")
-    if args.command == "verify" and args.calibration_dir is None:
+    if args.command in ("verify", "validate-marker") and args.calibration_dir is None:
         parser.error("verify requires --calibration-dir <saved YAML directory>")
-    if args.command != "verify" and args.calibration_dir is not None:
-        parser.error("--calibration-dir is only used by verify")
-    if (args.camera_intrinsics and args.camera != "galaxy") or (args.camera and args.command not in ("run", "capture")):
+    if args.command not in ("verify", "validate-marker") and args.calibration_dir is not None:
+        parser.error("--calibration-dir is only used by verify or validate-marker")
+    if (args.camera_intrinsics and args.camera != "galaxy") or (args.camera and args.command not in ("run", "capture", "validate-marker")):
         parser.error("--camera-intrinsics applies only to Galaxy capture")
     if args.tracking_imu_mode and not args.tracking_imu_mount:
         parser.error("--tracking-imu-mode ekf requires --tracking-imu-mount")
@@ -118,6 +118,8 @@ def main(argv=None) -> int:
         if not isinstance(configured, dict):
             raise ValueError("Workflow configuration must be a JSON object")
         configured_mode = configured.get("mode")
+        if args.command == "validate-marker" and (configured_mode != "marker_geometry" or args.session):
+            raise ValueError("几何验证采集需要 Marker 配置，并独立新建会话。")
         if args.marker_references is not None and configured_mode != "marker_geometry":
             raise ValueError("--marker-references 仅用于 Marker 几何标定。")
         if args.marker_edges and configured_mode != "marker_geometry":
@@ -153,8 +155,9 @@ def main(argv=None) -> int:
                 camera_vendor=args.camera, camera_intrinsics=args.camera_intrinsics,
             )
         if configured_mode == "marker_geometry":
-            if args.command == "verify":
-                raise ValueError("Marker geometry uses held-out validation during calibrate; verify is for sensor calibration")
+            if args.command in ("verify", "validate-marker"):
+                from ..marker_calibration.validation import validate_geometry
+                return validate_geometry(args)
             from ..marker_calibration.cli import main as marker_main
 
             marker_args = [args.command, "--config", str(args.config)]

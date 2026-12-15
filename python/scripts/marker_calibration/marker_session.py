@@ -537,6 +537,7 @@ def _capture_session(config, session, camera, resume, view):
     view.title = config.get('capture_title', 'Marker 几何标定 · 相机采集')
     capture_type = config.get('capture_type', 'marker_geometry')
     pivot = capture_type == 'marker_pivot'
+    validation = capture_type == 'marker_validation'
     view.pausable = pivot or bool(config['marker'].get('checkerboard'))
     sensor = dict(config['sensor'], label='marker_camera')
     directories = sensor_image_directories([sensor])
@@ -585,7 +586,11 @@ def _capture_session(config, session, camera, resume, view):
         for record in metadata['saved_views']:
             record['split'] = 'train'
     split_counts = Counter(record['split'] for record in metadata['saved_views'])
-    view.capture_split = {
+    if not pivot:
+        metadata['capture_split'] = 'test' if validation else 'train'
+        if validation:
+            metadata['geometry_files'] = config['geometry_files']
+    view.capture_split = None if not pivot else {
         'split': metadata['capture_split'], 'train_images': split_counts['train'],
         'validation_images': split_counts['test'],
         **config.get('capture_split_minimum', {}),
@@ -664,6 +669,8 @@ def _capture_session(config, session, camera, resume, view):
     title = 'Instrument calibration | SPACE save | Q / ESC finish'
 
     def apply_capture_split():
+        if not pivot:
+            return
         split = view.take_capture_split()
         if split is None or split == metadata['capture_split']:
             return
@@ -768,8 +775,11 @@ def _capture_session(config, session, camera, resume, view):
             if [image.shape[1], image.shape[0]] != camera['image_size']:
                 raise ValueError('Live image dimensions do not match camera calibration')
             preview, corners, duplicates = live_preview(image, detector, label_state=label_state)
-            lines = [f'SPACE: save   Q/ESC: finish   Saved: {len(paths)}',
-                     f'T: calibration   V: validation   Current: {metadata["capture_split"]}']
+            lines = [f'SPACE: save   Q/ESC: finish   Saved: {len(paths)}']
+            if pivot:
+                lines.append(f'T: calibration   V: validation   Current: {metadata["capture_split"]}')
+            if validation:
+                lines.append('Validation: show 2+ IDs on the same rod')
             if not groups or not groups.targets:
                 lines += [f'Preview IDs: {sorted(corners)}', f'Observed IDs: {dict(sorted(seen.items()))}']
             if groups:
@@ -839,6 +849,18 @@ def _capture_session(config, session, camera, resume, view):
                         view.marker_save_feedback = {'saved': False, 'message': message}
                         view.log(message)
                         continue
+                elif validation:
+                    full_corners, _ = detect(image, detector)
+                    rods = {ref: sorted(set(ids) & full_corners.keys())
+                            for ref, ids in config['validation_ids'].items()}
+                    accepted = [ref for ref, ids in rods.items() if len(ids) >= 2]
+                    if not accepted:
+                        message = '未保存。请让同一支导航棒至少两个码清晰可见。'
+                        view.marker_save_feedback = {'saved': False, 'message': message}
+                        view.log(message)
+                        continue
+                    record = {'ids': sorted(mid for ref in accepted for mid in rods[ref]),
+                              'target_references': accepted, 'ids_source': 'full_resolution'}
                 elif pivot:
                     full_corners, _ = detect(image, detector)
                     visible = {mid: full_corners[mid] for mid in sorted(set(allowed) & full_corners.keys())}
@@ -856,7 +878,7 @@ def _capture_session(config, session, camera, resume, view):
                     record['imu_tilt'] = imu_capture(timestamps['marker_camera'])
                     if rejection := record['imu_tilt'].get('rejection'):
                         view.log(f'IMU sample excluded from assisted fitting: {rejection}')
-                if not groups and len(visible) < 2:
+                if not validation and not groups and len(visible) < 2:
                     print('Warning: fewer than two target IDs; saving raw image for offline detection. Show multiple faces for co-visibility.', flush=True)
                 relative = f'{directory}/{frame_number:04d}.png'
                 while (session / relative).exists():
@@ -886,11 +908,12 @@ def _capture_session(config, session, camera, resume, view):
                     metadata['capture_complete'] = view.group_status['complete']
                 write_json(session / 'capture_metadata.json', metadata)
                 split_counts[record['split']] += 1
-                view.capture_split = dict(view.capture_split, train_images=split_counts['train'],
-                                          validation_images=split_counts['test'])
+                if pivot:
+                    view.capture_split = dict(view.capture_split, train_images=split_counts['train'],
+                                              validation_images=split_counts['test'])
                 if len(paths) == 1:
                     print(f'Capture session: {session}', flush=True)
-                if groups or pivot:
+                if groups or pivot or validation:
                     message = f'已保存 {relative}'
                     if 'target_references' in record:
                         message += f'，计入参考码为 {record["target_references"]} 的导航棒。'

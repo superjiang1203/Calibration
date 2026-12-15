@@ -167,6 +167,7 @@ const nav = [...document.querySelectorAll('[data-mode]')];
 const inputs = {
     preset: ['任务配置 JSON', 'configs/…'],
     session: ['采集会话路径', 'data/会话目录'],
+    validation_session: ['独立验证会话', 'data/验证会话目录'],
     calibration_dir: ['标定结果目录', 'output/结果目录'],
     geometry: ['本机 marker 几何 YAML', 'output/…/geometry.yaml'],
     intrinsics: ['本机相机内参 YAML', 'output/…/intrinsics.yml'],
@@ -186,7 +187,8 @@ const inputs = {
 const fieldSections = [
     ['采集选项', ['camera', 'marker_dictionary', 'marker_shape', 'imu_source', 'imu_port', 'tracking_imu_mode']],
     ['输入文件', ['preset', 'geometry', 'intrinsics', 'camera_intrinsics', 'marker_edges', 'pivot_imu_mount', 'tracking_imu_mount']],
-    ['会话与输出', ['session', 'calibration_dir', 'factory_output', 'frame']]
+    ['会话与输出', ['session', 'calibration_dir', 'factory_output', 'frame']],
+    ['几何验证', ['validation_session']]
 ];
 const shortLabels = {
     preset: '任务配置', geometry: '靶标几何', intrinsics: '相机内参',
@@ -213,10 +215,11 @@ const modes = {
         fields: ['preset', 'session', 'calibration_dir'], actions: sensorActions
     },
     marker: {
-        help: '组内保持棋盘与靶标的相对位置，移动相机取不同视角。每组按画面提示选任意两个候选码，可用 P 或 N 切换组。',
-        fields: ['camera', 'preset', 'session', 'marker_shape', 'marker_edges'], actions: [
+        help: '组内保持棋盘与靶标的相对位置，移动相机取不同视角。标定结束后，选择几何 YAML 或结果目录独立验证，无需棋盘。',
+        fields: ['camera', 'preset', 'session', 'marker_shape', 'marker_edges', 'calibration_dir', 'validation_session'], actions: [
             ['run', '新建分组采集'], ['run', '继续采集', 'session'],
-            ['calibrate', '标定已有会话', 'session'], ['detect', '检查角点', 'session']
+            ['calibrate', '标定已有会话', 'session'], ['detect', '检查角点', 'session'],
+            ['validate-marker', '新拍验证组', 'calibration_dir'], ['verify', '复核验证会话', 'calibration_dir', 'validation_session']
         ]
     },
     pivot: {
@@ -308,6 +311,7 @@ function renderPanel() {
         : selectedCamera === 'vcamera' && (cameraOverride || useFactoryImu) ? mode.help + ' Vcamera 内参由 SDK 自动读取。' : mode.help;
     byId('modeHelp').textContent += resumeHint;
     if (references.length) byId('modeHelp').textContent += ' 按顶部 ID 勾选导航棒。标定图每棒任一码即可，同组换角度覆盖相邻面，验证图每棒至少两个码。';
+    if (selected === 'marker') byId('modeHelp').textContent += ' 验证范围由 YAML 决定，目录内各棒分别验证。';
     if (measuredEdges) byId('modeHelp').textContent += ' 实测模式需要一份包含所选导航棒全部 ID 的四边长 JSON。';
     function renderField(key) {
         const [title, hint] = inputs[key];
@@ -327,7 +331,7 @@ function renderPanel() {
             : imuPage && ['geometry', 'intrinsics'].includes(key)
                 ? title.replace('本机', '') : previewTracking ? trackingTitle : title;
         const name = document.createElement('span');
-        name.textContent = shortLabels[key] || fieldTitle;
+        name.textContent = selected === 'marker' && key === 'calibration_dir' ? '验证用几何 YAML 或目录' : shortLabels[key] || fieldTitle;
         label.title = fieldTitle;
         field.setAttribute('aria-label', fieldTitle);
         label.append(name, field);
@@ -402,7 +406,8 @@ function renderPanel() {
         return label;
     }
     const sections = fieldSections.flatMap(([title, keys]) => {
-        const visible = keys.filter(key => visibleFields.includes(key));
+        const visible = keys.filter(key => visibleFields.includes(key) && !(selected === 'marker' && key === 'calibration_dir'));
+        if (selected === 'marker' && visible.includes('validation_session')) visible.unshift('calibration_dir');
         if (!visible.length) return [];
         const section = document.createElement('div');
         section.className = 'field-section';
@@ -452,9 +457,10 @@ function renderPanel() {
         const button = document.createElement('button');
         button.textContent = title;
         button.classList.toggle('primary', index === 0);
-        const overrideCapture = cameraOverride && ['run', 'capture'].includes(command);
+        const validating = selected === 'marker' && ['validate-marker', 'verify'].includes(command);
+        const overrideCapture = cameraOverride && ['run', 'capture', 'validate-marker'].includes(command);
         const requiresMeasuredEdges = measuredEdges && ['run', 'calibrate'].includes(command);
-        if (overrideCapture && selectedCamera === 'galaxy') required.push('camera_intrinsics');
+        if (!validating && overrideCapture && selectedCamera === 'galaxy') required.push('camera_intrinsics');
         if (selected === 'marker') required.push('preset');
         if (command === 'capture' && previewEkf) {
             required.push('geometry', 'tracking_imu_mount');
@@ -468,7 +474,7 @@ function renderPanel() {
                 return;
             }
             const payload = {command};
-            if (references.length) {
+            if (!validating && references.length) {
                 const active = [...document.querySelectorAll('.rod-choice input:checked')];
                 if (!active.length) return;
                 const owners = new Set();
@@ -488,6 +494,7 @@ function renderPanel() {
             if (selectedCamera && (overrideCapture || factoryMode || imuPage)) payload.camera = selectedCamera;
             const usePreset = mode.fields.includes('preset') && command !== 'devices';
             const optional = usePreset ? ['preset'] : [];
+            if (validating && overrideCapture && selectedCamera === 'galaxy') optional.push('camera_intrinsics');
             if (imuPage) {
                 optional.push('imu_source');
                 if (values[selected].imu_source === 'rion_imu406') optional.push('imu_port');
@@ -510,7 +517,7 @@ function renderPanel() {
             }
             for (const key of [...required, ...optional]) {
                 const value = values[selected][key]?.trim();
-                if (value) payload[key] = value;
+                if (value) payload[key === 'validation_session' ? 'session' : key] = value;
             }
             action('/start/' + selected, payload);
         };
@@ -614,6 +621,10 @@ async function refresh() {
         const previous = state;
         state = await response.json();
         if (exiting) return;
+        if (state.mode === 'marker' && state.phase === 'validation' && state.session && state.session !== previous.session) {
+            values.marker.validation_session = state.session;
+            if (selected === 'marker') renderPanel();
+        }
         if (state.session && state.mode && !captureModes.includes(state.mode) && state.session !== previous.session) {
             values[state.mode].session = state.session;
             if (selected === state.mode) renderPanel();

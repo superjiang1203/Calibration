@@ -264,6 +264,8 @@ def main(argv=None):
         metadata = None
         if metadata_path.is_file():
             metadata = json.loads(metadata_path.read_text(encoding='utf-8-sig'))
+            if metadata.get('calibration_type') == 'marker_validation':
+                raise ValueError('验证组不能用于几何标定，请点击「复核验证会话」。')
             if metadata.get('calibration_type') == 'marker_geometry':
                 camera_path = session / 'camera_params.yml'
                 validate_capture_targets(marker, metadata.get('marker', {}))

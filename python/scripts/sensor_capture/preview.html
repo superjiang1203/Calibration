@@ -711,10 +711,10 @@ async function refresh() {
         tracking.disabled = videoRecording || videoPending || Boolean(state.connection_pending);
         tracking.title = tracking.disabled ? '结束当前录像或相机操作后可切换' : '切换靶标识别与追踪';
         save.querySelector('span').textContent = state.can_pause ? '保存一张' : '采集一组';
-        finish.textContent = group ? '结束采集并标定' : '结束采集';
+        finish.textContent = group ? '结束采集并标定' : state.title?.startsWith('几何验证') ? '结束采集并验证' : '结束采集';
         groupStatus.hidden = !state.group;
         const shot = state.marker_save_feedback;
-        markerSaveFeedback.hidden = !state.can_pause || !shot;
+        markerSaveFeedback.hidden = !shot;
         markerSaveFeedback.textContent = shot?.message || '';
         markerSaveFeedback.dataset.saved = shot ? String(shot.saved) : '';
         markerRanges.hidden = !state.group || state.state !== 'connected';
@@ -736,7 +736,7 @@ async function refresh() {
                 .map(([id, remaining]) => `ID ${id} 还差 ${remaining} 张`);
             const title = `第 ${group.group}${group.total_groups ? '/' + group.total_groups : ''} 组`;
             const target = group.supplemental_id == null ? '' : `补拍 ID ${group.supplemental_id}`;
-            const requirement = choices ? `建议覆盖 ${choices}，标定图任一码可见即可，验证图至少两个码。` : '';
+            const requirement = choices ? `建议覆盖 ${choices}，标定图任一码可见即可。` : '';
             const count = group.minimum_images ? `${group.images}/${group.minimum_images}` : group.images;
             const coverage = missing.length ? missing.join('、')
                 : group.missing_counts ? '各 ID 采集计数达标' : (group.missing || []).map(id => `待覆盖 ID ${id}`).join('、');

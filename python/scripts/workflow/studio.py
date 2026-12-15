@@ -26,7 +26,7 @@ COMMANDS = {
     "galaxy": ("capture",),
     "intrinsics": ("run", "capture", "calibrate", "verify", "factory"),
     "stereo": ("run", "capture", "calibrate", "verify"),
-    "marker": ("run", "capture", "calibrate", "detect"),
+    "marker": ("run", "capture", "calibrate", "detect", "verify", "validate-marker"),
     "pivot": ("run", "capture", "calibrate"),
     "imu": ("preview",),
     "imu_calibration": ("preview",),
@@ -345,7 +345,7 @@ class Studio:
                 raise ValueError("请输入已有采集会话路径")
             if session and not (offline or mode in (*CAPTURE_TYPES, "imu_calibration")):
                 raise ValueError("该操作不支持会话路径")
-            if bool(calibration_dir) != (command == "verify"):
+            if bool(calibration_dir) != (command in ("verify", "validate-marker")):
                 raise ValueError("复核需要指定标定结果目录")
             tracking = mode in PREVIEW_PROFILES and command == "capture"
             if marker_dictionary is not None and (
@@ -371,8 +371,8 @@ class Studio:
                 raise ValueError("保存测试帧需要指定 PNG 路径")
             if camera is not None and (camera not in ("galaxy", "vcamera") or mode not in ("intrinsics", "marker", "pivot", "imu", "imu_calibration")):
                 raise ValueError("此任务不支持该相机选项")
-            capture_override = mode in ("marker", "pivot") and command in ("run", "capture") and camera is not None
-            if bool(camera_intrinsics) != (capture_override and camera == "galaxy"):
+            capture_override = mode in ("marker", "pivot") and command in ("run", "capture", "validate-marker") and camera is not None
+            if command != "validate-marker" and bool(camera_intrinsics) != (capture_override and camera == "galaxy"):
                 raise ValueError("显式选择 Galaxy 时请输入配套内参 YAML；Vcamera 从 SDK 读取")
             if (command == "factory" and camera != "vcamera") or bool(factory_output) != (command == "factory"):
                 raise ValueError("导出图漾出厂内参需要指定 YAML 输出路径")
@@ -531,10 +531,15 @@ class Studio:
                                                   "marker_edges": marker_edges or ""})
                 except OSError as error:
                     self.logs.append(f"Marker 边长选项保存失败：{error}")
-            self.phase = "solve" if offline else None
+            if mode == "marker" and calibration_dir and self.recent:
+                try:
+                    self.recent.save_fields(mode, {"calibration_dir": calibration_dir})
+                except OSError as error:
+                    self.logs.append(str(error))
+            self.phase = "validation" if mode == "marker" and calibration_dir else "solve" if offline else None
             self.session, self.result = session, None
             self.capture_options = None
-            if mode in CAPTURE_TYPES:
+            if mode in CAPTURE_TYPES and command not in ("verify", "validate-marker"):
                 self.completed_sessions[mode] = None
                 options = {
                     "preset": preset or self.config[mode],
