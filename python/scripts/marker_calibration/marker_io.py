@@ -13,7 +13,7 @@ import yaml
 
 from ..session_storage import write_image, write_json
 from ..sensor_intrinsics.detection import prepare_gray8
-from ..workflow.config import PROJECT_ROOT, validate_sensor_profile
+from ..workflow.config import PROJECT_ROOT, marker_profiles, validate_sensor_profile
 
 DEFAULT_CONFIG = PROJECT_ROOT / 'configs' / 'markers' / 'double_cube_82_90.json'
 DEFAULT_OPTIONS = {
@@ -34,30 +34,31 @@ def validate_capture_targets(marker, captured_marker):
         raise ValueError('当前导航棒 ID 与采集会话不一致。')
 
 
-def _load_batch(path, names, references):
-    if not isinstance(names, list) or not names or any(not isinstance(n, str) or not n.strip() for n in names):
-        raise ValueError('target_configs 需要列出要一起采集的导航棒配置文件。')
-    targets = [load_config(path.parent / name, _child=True) for name in names]
-    refs = [cfg['marker']['reference_marker_id'] for cfg in targets]
-    if len(set(refs)) != len(refs):
-        raise ValueError('各支导航棒的参考 ID 必须唯一。')
-    if references is not None:
-        try:
-            selected = [int(value) for value in references.split(',')]
-        except ValueError as error:
-            raise ValueError('请使用逗号分隔的导航棒参考 ID。') from error
-        if len(set(selected)) != len(selected) or not set(selected) <= set(refs):
-            raise ValueError(f'所选参考 ID 不可重复，且必须属于 {refs}。')
-        targets = [cfg for cfg, ref in zip(targets, refs) if ref in selected]
+def _load_batch(path, references):
+    profiles = marker_profiles(path.parent)
+    try:
+        selected = [int(value) for value in references.split(',')]
+    except ValueError as error:
+        raise ValueError('请使用逗号分隔的导航棒参考 ID。') from error
+    if not selected or len(set(selected)) != len(selected) or not set(selected) <= profiles.keys():
+        raise ValueError(f'所选参考 ID 不可重复，且必须属于 {sorted(profiles)}。')
+    targets = [load_config(profiles[ref]['path']) for ref in sorted(selected, reverse=True)]
     chosen = ','.join(str(cfg['marker']['reference_marker_id']) for cfg in targets)
     first = targets[0]
     if len(targets) == 1:
         return dict(first, _config_path=path, _marker_references=chosen)
 
+    # All rods share one physical camera. Use an available calibration copy.
+    first = dict(first)
+    for cfg in targets:
+        source = cfg['camera_parameters']
+        if source and source.is_file():
+            first['camera_parameters'] = source
+            break
     markers = [cfg['marker'] for cfg in targets]
     for cfg in targets:
-        if any(cfg[key] != first[key] for key in ('sensor_config', 'camera_parameters', 'calibration')):
-            raise ValueError('同拍需要一致的相机、内参和标定选项。')
+        if any(cfg[key] != first[key] for key in ('sensor_config', 'calibration')):
+            raise ValueError('同拍需要一致的相机和标定选项。')
         if not cfg['marker'].get('capture_groups') or any(
                 cfg['marker'][key] != first['marker'][key] for key in ('dictionary', 'checkerboard')):
             raise ValueError('同拍需要每支棒都有分组计划，并使用相同的码字典和棋盘。')
@@ -74,17 +75,12 @@ def _load_batch(path, names, references):
     return dict(first, _config_path=path, _marker_references=chosen, marker=combined, targets=targets, output={})
 
 
-def load_config(path, references=None, *, _child=False):
+def load_config(path, references=None):
     path = Path(path)
     path = (path if path.is_absolute() else PROJECT_ROOT / path).resolve()
-    config = json.loads(path.read_text(encoding='utf-8-sig'))
-    if isinstance(config, dict) and 'target_configs' in config:
-        if (_child or set(config) != {'schema_version', 'mode', 'target_configs'}
-                or config.get('schema_version') != 2 or config.get('mode') != 'marker_geometry'):
-            raise ValueError('多棒配置只能引用独立的单棒几何标定配置。')
-        return _load_batch(path, config['target_configs'], references)
     if references is not None:
-        raise ValueError('仅多棒配置可勾选导航棒。')
+        return _load_batch(path, references)
+    config = json.loads(path.read_text(encoding='utf-8-sig'))
     allowed = {'schema_version', 'mode', 'sensor_config', 'camera_parameters', 'marker', 'calibration', 'output'}
     if not isinstance(config, dict) or set(config) - allowed:
         raise ValueError('Unknown marker workflow keys')

@@ -1,7 +1,8 @@
 {
   "intrinsics": "configs/intrinsics/galaxy.json",
   "stereo": "configs/extrinsics/galaxy_vcamera_color.json",
-  "marker": "configs/markers/double_cube_batch.json",
+  "marker": "configs/markers/double_cube_33_35_49_54.json",
+  "marker_references": "54,32,23,14",
   "pivot": "configs/markers/pivot.json",
   "imu": {
     "geometry": "output/20261118_marker_C_planar_geometry/double_cube_geometry.yaml",

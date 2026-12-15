@@ -254,6 +254,9 @@ const values = Object.fromEntries(Object.keys(modes).map(mode => [mode, {}]));
 let markerPresets = {};
 function currentMarkerPreset() {
     const path = (values.marker.preset || '').replaceAll('\\', '/');
+    if (path.endsWith('/double_cube_batch.json')) {
+        return Object.keys(markerPresets).find(key => markerPresets[key].reference === values.marker.marker_references?.split(',')[0]);
+    }
     return Object.keys(markerPresets).find(key => path === key || path.endsWith('/' + key));
 }
 function restoreCaptureSession(mode, next, previous) {
@@ -285,7 +288,7 @@ function renderPanel() {
         : cameraOverride === 'galaxy' ? [...mode.fields, 'camera_intrinsics'] : mode.fields;
     const measuredEdges = selected === 'marker' && values.marker.marker_shape === 'measured';
     const markerPreset = selected === 'marker' && currentMarkerPreset();
-    const references = markerPresets[markerPreset]?.references || [];
+    const references = markerPreset ? Object.values(markerPresets).map(profile => profile.reference) : [];
     const visibleFields = selected === 'marker' && !measuredEdges ? fields.filter(key => key !== 'marker_edges')
         : imuPage && values[selected].imu_source === 'rion_imu406'
         ? [...fields, 'imu_port', ...(selected === 'imu_calibration' ? ['session'] : [])]
@@ -304,7 +307,7 @@ function renderPanel() {
     byId('modeHelp').textContent = factoryMode ? 'Vcamera 使用 SDK 出厂内参。可打开 RGB 预览，或导出当前采集模式的内参 YAML。'
         : selectedCamera === 'vcamera' && (cameraOverride || useFactoryImu) ? mode.help + ' Vcamera 内参由 SDK 自动读取。' : mode.help;
     byId('modeHelp').textContent += resumeHint;
-    if (references.length) byId('modeHelp').textContent += ' 勾选同拍的导航棒，按顶部参考 ID 区分。各棒独立计数、分别导出。';
+    if (references.length) byId('modeHelp').textContent += ' 按顶部 ID 勾选导航棒。标定图每棒任一码即可，同组换角度覆盖相邻面，验证图每棒至少两个码。';
     if (measuredEdges) byId('modeHelp').textContent += ' 实测模式需要一份包含所选导航棒全部 ID 的四边长 JSON。';
     function renderField(key) {
         const [title, hint] = inputs[key];
@@ -331,14 +334,12 @@ function renderPanel() {
         if (key === 'preset' && selected === 'marker') {
             const select = document.createElement('select');
             select.setAttribute('aria-label', '导航棒方案');
-            for (const [path, profile] of Object.entries(markerPresets)) {
-                select.add(new Option(profile.title, path));
-            }
+            const first = Object.keys(markerPresets)[0];
+            if (first) select.add(new Option('勾选导航棒', first));
             select.add(new Option('自定义配置路径', ''));
-            select.value = markerPreset || '';
-            select.title = select.value;
+            select.value = markerPreset ? first : '';
             select.onchange = () => {
-                Object.assign(values.marker, {preset: select.value, marker_references: '', session: '',
+                Object.assign(values.marker, {preset: select.value, marker_references: markerPresets[select.value]?.reference || '', session: '',
                     marker_shape: '', marker_edges: ''});
                 captureSessionEdited.marker = true;
                 renderPanel();
@@ -411,14 +412,17 @@ function renderPanel() {
         fields.className = 'field-set';
         fields.append(...visible.map(renderField));
         if (references.length && visible.includes('preset')) {
-            const checked = values.marker.marker_references?.split(',') || [];
+            const checked = values.marker.marker_references?.split(',') || [markerPresets[markerPreset].reference];
+            const profiles = Object.entries(markerPresets);
+            const profileFor = ref => profiles.find(([, item]) => item.reference === ref);
             const choices = references.map(ref => {
                 const label = document.createElement('label');
                 label.className = 'rod-choice';
                 const input = document.createElement('input');
                 input.type = 'checkbox';
                 input.value = ref;
-                input.checked = !values.marker.marker_references || checked.includes(ref);
+                input.checked = checked.includes(ref);
+                label.title = profileFor(ref)[1].title + ' · ' + profileFor(ref)[0];
                 input.onchange = () => {
                     const active = choices.filter(box => box.checked);
                     if (!active.length) {
@@ -426,7 +430,10 @@ function renderPanel() {
                         return;
                     }
                     values.marker.marker_references = active.map(box => box.value).join(',');
+                    values.marker.preset = profileFor(active[0].value)[0];
+                    values.marker.session = '';
                     captureSessionEdited.marker = true;
+                    renderPanel();
                 };
                 label.append(input, '顶部 ' + ref);
                 fields.append(label);
@@ -464,6 +471,17 @@ function renderPanel() {
             if (references.length) {
                 const active = [...document.querySelectorAll('.rod-choice input:checked')];
                 if (!active.length) return;
+                const owners = new Set();
+                for (const input of active) {
+                    const profile = Object.values(markerPresets).find(item => item.reference === input.value);
+                    const overlap = profile.ids.filter(id => owners.has(id));
+                    if (overlap.length) {
+                        actionError = '所选导航棒存在重复 ID，不能同拍：' + overlap.join('、');
+                        refresh();
+                        return;
+                    }
+                    profile.ids.forEach(id => owners.add(id));
+                }
                 payload.marker_references = active.map(input => input.value).join(',');
             }
             if (requiresMeasuredEdges) payload.marker_edges = values.marker.marker_edges.trim();
@@ -666,8 +684,10 @@ fetch('/presets').then(response => response.json()).then(({target, presets, rece
         const preset = presets[mode];
         if (typeof preset === 'string') values[mode].preset ??= preset;
     }
+    if (!recent_paths?.marker?.preset) values.marker.marker_references = presets.marker_references || '';
+    if (currentMarkerPreset()) values.marker.preset = currentMarkerPreset();
     // Older Studio versions remembered a measured-edge file without the matching rod.
-    if (currentMarkerPreset() && markerPresets[currentMarkerPreset()].references.length && !recent_paths?.marker?.preset) {
+    if (currentMarkerPreset() && values.marker.marker_references && !recent_paths?.marker?.preset) {
         values.marker.marker_edges = '';
     }
     values.marker.marker_shape ??= values.marker.marker_edges ? 'measured' : '';

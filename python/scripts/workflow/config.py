@@ -315,3 +315,23 @@ def load_preview_config(path: Path, profile: dict) -> dict:
                     "timeout_ms": 1500, "min_interval_seconds": 1.0},
         "_config_path": str(path),
     }
+
+
+def marker_profiles(directory):
+    """Index independent geometry profiles by their physical top marker."""
+    profiles = {}
+    for path in sorted(directory.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(data, dict) or data.get("mode") != "marker_geometry":
+                continue
+            ref = data["marker"]["reference_marker_id"]
+            if type(ref) is not int:
+                continue
+            profile = dict(path=path, title=data["output"]["instrument"]["display_name"], ids=data["marker"]["ids"])
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+        if ref in profiles:
+            raise ValueError(f"导航棒顶部 ID {ref} 重复，请检查 {directory}")
+        profiles[ref] = profile
+    return profiles

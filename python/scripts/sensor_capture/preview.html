@@ -262,7 +262,7 @@ function renderRodProgress(group, validation) {
     rodProgress.dataset.key = key;
     const title = '第 ' + group.group + '/' + group.total_groups + ' 组';
     groupStatus.textContent = validation ? '验证组 · 每支棒至少两个码，独立验证，不计入标定进度。'
-        : title + ' · 同一支棒在任一候选组合中出现至少两个码才计数。组内固定各棒和棋盘，仅移动相机。';
+        : title + ' · 任一码可计数。组内固定各棒和棋盘，换视角拍到相邻面，允许分帧。';
     rodProgress.replaceChildren();
     for (const target of group.targets) {
         const panel = document.createElement('article');
@@ -276,9 +276,10 @@ function renderRodProgress(group, validation) {
         bar.max = target.minimum_images;
         bar.value = target.images;
         const plan = document.createElement('div');
-        plan.textContent = (target.supplemental_id == null ? '' : '补拍 ' + target.supplemental_id + ' · ')
+        plan.textContent = (target.supplemental_id == null ? '建议 ' : '补拍 ' + target.supplemental_id + ' · ')
             + target.pair_candidates.map(ids => '[' + ids.join('、') + ']').join(' 或 ');
         const gap = document.createElement('small');
+        if (target.bridge_id != null) plan.textContent = '同一摆位分别拍到 ' + target.supplemental_id + ' 和 ' + target.bridge_id + ' 各至少 3 张';
         const lastGroup = group.group >= group.minimum_groups;
         const missing = Object.entries(target.missing_counts)
             .filter(([id]) => lastGroup || target.planned_ids.includes(Number(id)));
@@ -735,7 +736,7 @@ async function refresh() {
                 .map(([id, remaining]) => `ID ${id} 还差 ${remaining} 张`);
             const title = `第 ${group.group}${group.total_groups ? '/' + group.total_groups : ''} 组`;
             const target = group.supplemental_id == null ? '' : `补拍 ID ${group.supplemental_id}`;
-            const requirement = choices ? `每张从 ${choices} 中任选至少 ${group.min_required_ids ?? 2} 个码，其他可见靶标码也可入镜。` : '';
+            const requirement = choices ? `建议覆盖 ${choices}，标定图任一码可见即可，验证图至少两个码。` : '';
             const count = group.minimum_images ? `${group.images}/${group.minimum_images}` : group.images;
             const coverage = missing.length ? missing.join('、')
                 : group.missing_counts ? '各 ID 采集计数达标' : (group.missing || []).map(id => `待覆盖 ID ${id}`).join('、');

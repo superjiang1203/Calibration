@@ -46,24 +46,12 @@ PATH_FIELDS = {"preset", "session", "calibration_dir", "geometry", "intrinsics",
 
 def marker_presets():
     """Offer bundled marker profiles without requiring camera SDKs on the Studio host."""
-    configs = {}
-    for path in sorted((PROJECT_ROOT / "configs/markers").glob("*.json")):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(data, dict) and data.get("mode") == "marker_geometry":
-            configs[path.resolve()] = data
-    choices = {}
-    for path, data in configs.items():
-        try:
-            targets = [configs[(path.parent / name).resolve()] for name in data.get("target_configs", [])]
-            refs = [str(t["marker"]["reference_marker_id"]) for t in targets]
-            title = f"多棒同拍 · {' / '.join(refs)}" if refs else data["output"]["instrument"]["display_name"]
-            choices[path.relative_to(PROJECT_ROOT).as_posix()] = {"title": title, "references": refs}
-        except (KeyError, TypeError, ValueError):
-            continue
-    return choices
+    from .config import marker_profiles
+
+    profiles = marker_profiles(PROJECT_ROOT / "configs/markers")
+    return {profile["path"].relative_to(PROJECT_ROOT).as_posix():
+            {"title": profile["title"], "reference": str(ref), "ids": profile["ids"]}
+            for ref, profile in sorted(profiles.items(), reverse=True)}
 
 
 def launch_studio_browser(url, profile):

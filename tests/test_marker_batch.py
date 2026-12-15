@@ -10,12 +10,12 @@ from python.scripts.marker_calibration import marker_session
 from python.scripts.marker_calibration.marker_io import load_config, validate_capture_targets
 
 
-BATCH = Path(__file__).resolve().parents[1] / "configs/markers/double_cube_batch.json"
+BATCH = Path(__file__).resolve().parents[1] / "configs/markers/double_cube_33_35_49_54.json"
 
 
 class MarkerBatchTest(unittest.TestCase):
     def setUp(self):
-        cfg = load_config(BATCH)
+        cfg = load_config(BATCH, "54,32,23,14")
         self.marker = cfg["marker"]
         self.metadata = dict(capture_group=0, capture_split="train", saved_views=[])
         camera = dict(matrix=np.eye(3), distortion=np.zeros(5))
@@ -38,18 +38,27 @@ class MarkerBatchTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_config(BATCH, invalid)
 
-    def test_exposure_cannot_borrow_a_second_marker(self):
-        for ids in ((54, 32, 23, 14), (54, 34), (87, 53)):
-            with self.assertRaises(ValueError):
-                self.measure(*ids)
-        frame = self.measure(34, 52, 32, 31, 23, 87)
-        self.assertEqual(frame["target_references"], [54, 32])
-        self.assertEqual(frame["ids"], [31, 32, 34, 52])
+    def test_single_faces_are_independent_training_observations(self):
+        frame = self.measure(54, 32, 23, 14, 87)
+        self.assertEqual(frame["target_references"], [54, 32, 23, 14])
+        self.assertEqual(frame["ids"], [14, 23, 32, 54])
+        self.assertEqual(self.measure(33)["target_references"], [54])
+        with self.assertRaises(ValueError):
+            self.measure(87)
         self.metadata["capture_split"] = "test"
         with self.assertRaises(ValueError):
             self.measure(54, 32)
         self.metadata["saved_views"].append(self.measure(54, 34))
         self.assertEqual(self.groups.status()["images"], 0)
+
+    def test_isolated_top_prompts_a_bridge(self):
+        side_ids = [53, 52, 51, 50, 49, 35, 34, 33]
+        self.metadata["capture_supplement"] = {"disconnected_ids": side_ids}
+        target = self.groups.supplemental_plan(dict.fromkeys(side_ids, 1))["targets"][0]
+        self.assertEqual(target["bridge_id"], 54)
+        self.assertIn(target["id"], [53, 52, 51, 49])
+        with self.assertRaises(ValueError):
+            load_config(BATCH, "54,39")
 
     def test_each_rod_must_reach_the_group_minimum(self):
         full = self.measure(54, 53, 32, 31, 23, 22, 14, 13)
@@ -67,5 +76,5 @@ class MarkerBatchTest(unittest.TestCase):
         self.metadata["capture_extra_groups"] = [extra]
         self.groups.select_group(6)
         frame = self.measure(34, 52, 32, 31, 8, 9)
-        self.assertEqual(frame["target_references"], [54, 14])
-        self.assertEqual(frame["ids"], [8, 9, 34, 52])
+        self.assertEqual(frame["target_references"], [54, 32, 14])
+        self.assertEqual(frame["ids"], [8, 9, 31, 32, 34, 52])

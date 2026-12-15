@@ -102,14 +102,19 @@ class CaptureGroups:
         return [planned[:3], planned[1:]] if index == 0 and len(planned) == 4 else [planned]
 
     def _supplement_for(self, missing, plan):
-        target = max(missing, key=lambda mid: (missing[mid], -mid))
-        neighbors = list(dict.fromkeys(mid for index, group in enumerate(plan)
-                                       for pool in self._candidate_pools(index, group) if target in pool
-                                       for mid in pool if mid != target))
         disconnected = set(self.metadata.get('capture_supplement', {}).get('disconnected_ids', []))
+        def adjacent(target):
+            return list(dict.fromkeys(mid for index, group in enumerate(plan)
+                                      for pool in self._candidate_pools(index, group) if target in pool
+                                      for mid in pool if mid != target))
+        # Bridge the boundary of the reference component before requesting isolated faces.
+        boundary = [mid for mid in missing if mid in disconnected and set(adjacent(mid)) - disconnected]
+        target = max(boundary or missing, key=lambda mid: (missing[mid], -mid))
+        neighbors = adjacent(target)
         if target in disconnected:
             neighbors.sort(key=lambda mid: mid in disconnected)
-        return {'id': target, 'candidates': [target, *neighbors[:2]]}
+        return {'id': target, 'candidates': [target, *neighbors[:2]],
+                'bridge_id': neighbors[0] if boundary else None}
 
     def supplemental_plan(self, missing):
         if not self.targets:
@@ -148,8 +153,15 @@ class CaptureGroups:
             else:
                 pairs = self._candidate_pools(self.index, planned)
             count = frame_counts[self.index, ref]
+            bridge = entry.get('bridge_id')
+            required = minimum
+            if bridge is not None:
+                observations = Counter(mid for r in self.placement_records() for mid in r['ids'])
+                count = min(observations[entry['id']], observations[bridge])
+                required = 3
             progress.append({
-                'reference_marker_id': ref, 'images': count, 'minimum_images': minimum, 'ready': count >= minimum,
+                'reference_marker_id': ref, 'images': count, 'minimum_images': required, 'ready': count >= required,
+                'bridge_id': bridge,
                 'planned_ids': planned, 'pair_candidates': pairs, 'supplemental_id': entry['id'],
                 'missing_counts': {mid: n for mid, n in missing.items() if mid in self.target_ids[ref]},
             })
@@ -195,9 +207,10 @@ class CaptureGroups:
             'minimum_groups': len(self.plan), 'ready_groups': ready_groups, 'total_groups': len(groups),
             'ready': ready, 'can_previous': self.index > 0,
             'can_advance': ready and bool(next_plan or extra),
-            'complete': ready_groups == len(self.plan) and not missing and total_train >= self.options['min_views'],
+            'complete': ready_groups == len(self.plan) and not missing and total_train >= self.options['min_views']
+                        and (not self.targets or all(t['ready'] for t in progress if t['bridge_id'] is not None)),
             'missing': list(missing), 'missing_counts': missing, 'counts': counts,
-            'planned_ids': planned, 'pair_candidates': pairs, 'min_required_ids': 2,
+            'planned_ids': planned, 'pair_candidates': pairs, 'min_required_ids': 1,
             'pending_ids': [mid for mid in planned if mid in missing], 'bridge': [], 'previous': [],
             'next_ids': next_plan or (extra['candidates'] if extra else []), 'next_supplement': extra,
             'supplemental_id': extras[self.index - len(self.plan)]['id'] if self.index >= len(self.plan) else None,
@@ -349,12 +362,11 @@ class CaptureGroups:
             if split == 'test':
                 references = [ref for ref, ids in self.target_ids.items() if len(ids & visible.keys()) >= 2]
             else:
-                references = [t['reference_marker_id'] for t in status['targets']
-                              if any(len(set(pool) & visible.keys()) >= 2 for pool in t['pair_candidates'])]
+                references = [ref for ref, ids in self.target_ids.items() if ids & visible.keys()]
             if not references:
                 if split == 'test':
                     raise ValueError('验证图中至少有一支导航棒需要同时看到两个码。')
-                raise ValueError('请让至少一支导航棒的同一候选组合中有两个码同时可见。')
+                raise ValueError('请让所选导航棒至少有一个码清晰可见。')
             allowed = set().union(*(self.target_ids[ref] for ref in references))
             visible = {mid: corners[mid] for mid in visible if mid in allowed}
         if split == 'test':
@@ -365,14 +377,15 @@ class CaptureGroups:
                     **({'target_references': references} if self.targets else {}),
                     'ids_source': 'full_resolution', 'split': split}
         if self.plan:
-            if not self.targets and not any(len(set(pool) & visible.keys()) >= 2 for pool in status['pair_candidates']):
-                raise ValueError(f'每帧需要在任一候选组合内拍到至少两个码：{status["pair_candidates"]}。')
-        elif status['planned_ids'] and not (self.layers and self.index == 0):
-            visible = {mid: points for mid, points in visible.items() if mid in status['planned_ids']}
-        if len(visible) < 2:
-            raise ValueError(f'Show at least two target markers from {status["planned_ids"] or sorted(self.ids)}')
-        if not status['planned_ids'] and not status['ready'] and self.index and not set(status['previous']).intersection(visible):
-            raise ValueError(f'Keep an overlap marker visible from {status["previous"]}')
+            if not visible:
+                raise ValueError('请让导航棒至少有一个码清晰可见。')
+        else:
+            if status['planned_ids'] and not (self.layers and self.index == 0):
+                visible = {mid: points for mid, points in visible.items() if mid in status['planned_ids']}
+            if len(visible) < 2:
+                raise ValueError('至少需要两个靶标码。')
+            if not status['planned_ids'] and not status['ready'] and self.index and not set(status['previous']).intersection(visible):
+                raise ValueError('请保留上一组的重叠码。')
         if not self.plan and not self.index and self.reference not in visible:
             raise ValueError(f'Show top ID {self.reference} together with a side marker in group 1')
         centers = np.array([points.mean(axis=0) for points in visible.values()])
@@ -640,10 +653,10 @@ def _capture_session(config, session, camera, resume, view):
         metadata['capture_complete'] = view.group_status['complete']
         metadata['capture_paused'] = False
         if groups.targets:
-            view.log(f'{len(groups.targets)} 支导航棒共用一张原图，各棒独立计数。每支棒在本组同一候选组合内至少出现两个码才计入，'
+            view.log(f'{len(groups.targets)} 支导航棒共用一张原图，各棒独立计数。每支棒任一码可见即可计入，'
                      f'基础组每支棒至少 {groups.options["min_group_views"]} 张。同组内保持各棒与棋盘的相对位置固定。')
         elif groups.plan:
-            view.log(f'第 {groups.index + 1} 组。每张图至少拍到同一候选组合内的两个码，每组至少 '
+            view.log(f'第 {groups.index + 1} 组。每张标定图至少拍到一个靶标码，每组至少 '
                      f'{view.group_status["minimum_images"]} 张。每组内保持棋盘与靶标相对位置固定。')
         if resume:
             view.log('续拍当前组时请保持停拍时的摆位。切换组会新开一个摆位，再移动靶标。')
@@ -774,10 +787,10 @@ def _capture_session(config, session, camera, resume, view):
                         ref = t['reference_marker_id']
                         visible = sorted(groups.target_ids[ref] & corners.keys())
                         pools = ' or '.join(str(pool) for pool in t['pair_candidates'])
-                        hint = f'pick 2 from {pools}' if metadata['capture_split'] == 'train' else 'any 2 on this rod'
+                        hint = f'suggested {pools}' if metadata['capture_split'] == 'train' else 'any 2 on this rod'
                         lines.append(f'Rod {ref}  {t["images"]}/{t["minimum_images"]} train | {hint} | seen {visible}')
                 elif groups.plan:
-                    lines.append(f'Pick >=2 from one pool: {status["pair_candidates"]}')
+                    lines.append(f'Suggested IDs: {status["pair_candidates"]}')
                     lines.append(f'Training images still needed: {status["missing_counts"]}')
                     lines.append('P: previous   N: next / supplement   S: pause')
                 elif status['planned_ids']:

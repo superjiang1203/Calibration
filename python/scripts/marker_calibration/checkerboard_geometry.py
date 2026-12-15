@@ -78,7 +78,7 @@ def fit_board_geometry(views, ids, marker, board, camera, options, measured=None
         group = view.get("group", 0)
         split = view.get("split", "train")
         corners = {mid: points for mid, points in view["corners"].items() if mid in target_ids}
-        if len(corners) < 2:
+        if not corners or (split == "test" and len(corners) < 2):
             dropped.append({"image": view["image"], "group": group, "split": split,
                             "remaining_ids": sorted(corners), "reason": "too_few_detected_target_ids"})
             continue
@@ -192,14 +192,25 @@ def fit_board_geometry(views, ids, marker, board, camera, options, measured=None
                                 "reason": "checkerboard_rms_after_ba", "rms_px": board_rms if np.isfinite(board_rms) else None})
                 removed += len(frame["markers"])
                 continue
+            group_pose = pose @ placements[group, "C"]
             corners, solution, exclusions = filter_view_markers(
-                frame["markers"], points, camera, pose @ placements[group, "C"],
+                frame["markers"], points, camera, group_pose,
             )
+            # A single face cannot independently validate its own PnP. Use the
+            # shared placement constrained by all camera/board views in this group.
+            if solution is None and len(corners) == 1:
+                mid, pixels = next(iter(corners.items()))
+                delta = b.project(points[mid], group_pose, k, d) - pixels
+                rms = float(np.sqrt(np.mean(np.sum(delta**2, axis=1))))
+                if np.isfinite(rms) and rms < limit:
+                    solution = group_pose, {mid: rms}
+                else:
+                    exclusions.append({"id": mid, "pnp_rmse_px": rms if np.isfinite(rms) else None})
             rejected.extend({"image": image, "group": group, "split": "train",
                              "reason": "marker_pnp_rmse_over_limit", **row} for row in exclusions)
             if solution is None:
                 dropped.append({"image": image, "group": group, "split": "train",
-                                "remaining_ids": sorted(corners), "reason": "no_pnp_consensus_with_two_ids"})
+                                "remaining_ids": sorted(corners), "reason": "no_valid_marker_projection"})
                 removed += len(frame["markers"])
                 continue
             marker_rms.update({(image, mid): rms for mid, rms in solution[1].items()})
