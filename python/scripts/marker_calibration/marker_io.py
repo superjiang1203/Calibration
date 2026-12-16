@@ -24,9 +24,22 @@ DEFAULT_OPTIONS = {
 }
 
 
+def _upgrade_capture_plan(target):
+    """Correct the two-sector offset in the original four rod profiles."""
+    if target.get('reference_marker_id') not in (54, 32, 23, 14) or len(target.get('ids', [])) != 9:
+        return target
+    t, a, b, c, d, e, f, g, h = target['ids']
+    if target.get('capture_groups') != [[t, a, b, g], [a, b, g], [b, g, h], [t, c, e], [c, d, e], [d, e, f]]:
+        return target
+    return dict(target, capture_groups=[[t, a, b, e], [a, b, e], [b, e, f], [t, c, g], [c, d, g], [d, g, h]])
+
+
 def validate_capture_targets(marker, captured_marker):
     """Never mix target membership, reference frames or plans across batch sessions."""
     if marker.get('targets') or captured_marker.get('targets'):
+        upgraded = [_upgrade_capture_plan(t) for t in captured_marker.get('targets', [])]
+        if upgraded and upgraded == marker.get('targets') and upgraded != captured_marker['targets']:
+            captured_marker.update(targets=upgraded, capture_groups=marker['capture_groups'])
         for key in ('targets', 'checkerboard', 'dictionary'):
             if marker.get(key) != captured_marker.get(key):
                 raise ValueError('本次选中的导航棒、分组或棋盘与采集会话不一致，请恢复原配置和勾选范围。')

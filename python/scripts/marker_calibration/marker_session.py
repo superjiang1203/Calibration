@@ -56,7 +56,8 @@ class CaptureGroups:
     def __init__(self, marker, options, metadata, camera):
         from .checkerboard import object_board
 
-        self.ids = set(marker['ids'])
+        self.ordered_ids = marker['ids']
+        self.ids = set(self.ordered_ids)
         self.reference = marker['reference_marker_id']
         layout = metadata.get('marker', marker)
         self.plan = layout.get('capture_groups')
@@ -101,9 +102,18 @@ class CaptureGroups:
         # The two end faces of the four-ID opening group cannot form a pair.
         return [planned[:3], planned[1:]] if index == 0 and len(planned) == 4 else [planned]
 
-    def _supplement_for(self, missing, plan):
+    def _supplement_for(self, missing, plan, ids):
         disconnected = set(self.metadata.get('capture_supplement', {}).get('disconnected_ids', []))
         def adjacent(target):
+            if ids[0] in (54, 32, 23, 14) and len(ids) == 9:
+                upper, lower = ids[1:5], ids[5:]
+                if target == ids[0]:
+                    return upper
+                if target in upper:
+                    i = upper.index(target)
+                    return [lower[i - 1], lower[i], ids[0], upper[(i + 1) % 4], upper[i - 1]]
+                i = lower.index(target)
+                return [upper[i], upper[(i + 1) % 4], lower[i - 1], lower[(i + 1) % 4]]
             return list(dict.fromkeys(mid for index, group in enumerate(plan)
                                       for pool in self._candidate_pools(index, group) if target in pool
                                       for mid in pool if mid != target))
@@ -119,7 +129,7 @@ class CaptureGroups:
     def supplemental_plan(self, missing):
         if not self.targets:
             if missing:
-                return self._supplement_for(missing, self.plan)
+                return self._supplement_for(missing, self.plan, self.ordered_ids)
             groups = self.plan + [entry['candidates'] for entry in self.metadata.get('capture_extra_groups', [])]
             return {'id': None, 'candidates': groups[self.index][:3]}
 
@@ -129,7 +139,7 @@ class CaptureGroups:
             deficits = {mid: missing[mid] for mid in target['ids'] if mid in missing}
             if missing and not deficits:
                 continue
-            entry = (self._supplement_for(deficits, target['capture_groups']) if deficits
+            entry = (self._supplement_for(deficits, target['capture_groups'], target['ids']) if deficits
                      else {'id': None, 'candidates': target['ids']})
             targets.append(dict(entry, reference_marker_id=target['reference_marker_id']))
         return {'id': None, 'targets': targets, 'candidates': [mid for t in targets for mid in t['candidates']]}

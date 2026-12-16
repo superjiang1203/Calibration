@@ -27,6 +27,18 @@ class MarkerBatchTest(unittest.TestCase):
                 patch.object(marker_session, "detect", return_value=(corners, [])):
             return self.groups.measure(None, None)
 
+    def test_staggered_faces_and_legacy_resume(self):
+        from copy import deepcopy
+        saved = deepcopy(self.marker)
+        for target in saved["targets"]:
+            t, a, b, c, d, e, f, g, h = target["ids"]
+            self.assertEqual(target["capture_groups"][1], [a, b, e])
+            self.assertEqual(target["capture_groups"][-1], [d, g, h])
+            target["capture_groups"] = [[t, a, b, g], [a, b, g], [b, g, h], [t, c, e], [c, d, e], [d, e, f]]
+        validate_capture_targets(self.marker, saved)
+        self.assertEqual(saved, self.marker)
+        self.assertEqual(self.groups.supplemental_plan({9: 5})["targets"][0]["candidates"], [9, 13, 12])
+
     def test_reference_selection_and_resume(self):
         self.assertEqual(len(set(self.marker["ids"])), 36)
         pair = load_config(BATCH, "23,54")["marker"]
@@ -56,7 +68,7 @@ class MarkerBatchTest(unittest.TestCase):
         self.metadata["capture_supplement"] = {"disconnected_ids": side_ids}
         target = self.groups.supplemental_plan(dict.fromkeys(side_ids, 1))["targets"][0]
         self.assertEqual(target["bridge_id"], 54)
-        self.assertIn(target["id"], [53, 52, 51, 49])
+        self.assertIn(target["id"], [53, 52, 51, 50])
         with self.assertRaises(ValueError):
             load_config(BATCH, "54,39")
 
@@ -70,6 +82,7 @@ class MarkerBatchTest(unittest.TestCase):
         self.assertTrue(self.groups.status()["can_advance"])
 
     def test_supplements_only_use_neighbors_on_the_same_rod(self):
+        self.assertEqual(self.groups.supplemental_plan({53: 1})["targets"][0]["candidates"], [53, 33, 49])
         extra = self.groups.supplemental_plan({34: 2, 8: 3})
         self.assertEqual([t["reference_marker_id"] for t in extra["targets"]], [54, 14])
         self.assertNotIn(54, extra["targets"][0]["candidates"])
