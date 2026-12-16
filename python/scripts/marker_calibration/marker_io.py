@@ -25,13 +25,15 @@ DEFAULT_OPTIONS = {
 
 
 def _upgrade_capture_plan(target):
-    """Correct the two-sector offset in the original four rod profiles."""
+    """Recognize both earlier six-group plans without changing captured poses."""
     if target.get('reference_marker_id') not in (54, 32, 23, 14) or len(target.get('ids', [])) != 9:
         return target
     t, a, b, c, d, e, f, g, h = target['ids']
-    if target.get('capture_groups') != [[t, a, b, g], [a, b, g], [b, g, h], [t, c, e], [c, d, e], [d, e, f]]:
+    if target.get('capture_groups') not in (
+            [[t, a, b, g], [a, b, g], [b, g, h], [t, c, e], [c, d, e], [d, e, f]],
+            [[t, a, b, e], [a, b, e], [b, e, f], [t, c, g], [c, d, g], [d, g, h]]):
         return target
-    return dict(target, capture_groups=[[t, a, b, e], [a, b, e], [b, e, f], [t, c, g], [c, d, g], [d, g, h]])
+    return dict(target, capture_groups=[[t], [t, a, e], [a, e, b], [b, f, c], [c, g, d], [d, h, a]])
 
 
 def validate_capture_targets(marker, captured_marker):
@@ -172,9 +174,9 @@ def load_config(path, references=None):
         raise ValueError('marker.capture_side_ring must alternate upper and lower IDs in physical order, starting at the first upper ID')
     if groups is not None:
         if (not isinstance(groups, list) or len(groups) != options['min_groups']
-                or any(not isinstance(group, list) or len(group) < 2
+                or any(not isinstance(group, list) or (len(group) < 2 and not (index == 0 and group == [reference]))
                        or any(type(mid) is not int or mid not in ids for mid in group)
-                       or len(set(group)) != len(group) for group in groups)):
+                       or len(set(group)) != len(group) for index, group in enumerate(groups))):
             raise ValueError('Invalid marker.capture_groups')
         if reference not in groups[0] or set().union(*map(set, groups)) != set(ids):
             raise ValueError('Capture plan needs the reference in group 1 and full ID coverage')

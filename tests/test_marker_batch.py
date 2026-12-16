@@ -32,8 +32,8 @@ class MarkerBatchTest(unittest.TestCase):
         saved = deepcopy(self.marker)
         for target in saved["targets"]:
             t, a, b, c, d, e, f, g, h = target["ids"]
-            self.assertEqual(target["capture_groups"][1], [a, b, e])
-            self.assertEqual(target["capture_groups"][-1], [d, g, h])
+            self.assertEqual(target["capture_groups"], [
+                [t], [t, a, e], [a, e, b], [b, f, c], [c, g, d], [d, h, a]])
             target["capture_groups"] = [[t, a, b, g], [a, b, g], [b, g, h], [t, c, e], [c, d, e], [d, e, f]]
         validate_capture_targets(self.marker, saved)
         self.assertEqual(saved, self.marker)
