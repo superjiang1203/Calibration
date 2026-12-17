@@ -14,6 +14,7 @@ import yaml
 from ..session_storage import write_image, write_json
 from ..sensor_intrinsics.detection import prepare_gray8
 from ..workflow.config import PROJECT_ROOT, marker_profiles, validate_sensor_profile
+from .optical_corners import optical_sigma, refine_grid, session_optics
 
 DEFAULT_CONFIG = PROJECT_ROOT / 'configs' / 'markers' / 'double_cube_82_90.json'
 DEFAULT_OPTIONS = {
@@ -264,14 +265,15 @@ def detection_gray(image):
     return gray
 
 
-def detect(image, detector):
+def detect(image, detector, optics=None, unresolved=None):
     corners, duplicates = detect_gray(detection_gray(image), detector)
-    return refine_marker_corners(prepare_gray8(image), corners), duplicates
+    return refine_marker_corners(prepare_gray8(image), corners, optics, unresolved), duplicates
 
 
-def refine_marker_corners(gray, corners):
+def refine_marker_corners(gray, corners, optics=None, unresolved=None):
     """Refine decoded outer corners in original-pixel ROIs, without temporal filtering."""
     refined = {}
+    sigma = optical_sigma(optics) if optics else None
     height, width = gray.shape
     for mid, points in corners.items():
         points = np.asarray(points, np.float32).reshape(4, 2)
@@ -296,6 +298,15 @@ def refine_marker_corners(gray, corners):
                  np.max(np.linalg.norm(candidate - points, axis=1)) <= window * 1.5 and
                  cv2.isContourConvex(candidate.astype(np.float32)))
         refined[mid] = candidate if valid else points.astype(np.float64)
+    if sigma is not None:
+        for mid in list(refined):
+            fit = refine_grid(gray, mid, refined[mid], sigma)
+            if fit is None:
+                if unresolved is not None:
+                    unresolved.append(mid)
+                del refined[mid]
+            else:
+                refined[mid] = fit
     return refined
 
 
@@ -323,6 +334,7 @@ def detect_session(session, config, camera, preview_dir=None):
     session = Path(session)
     metadata_file = session / 'capture_metadata.json'
     group_data = {}
+    metadata = None
     capture_split = None
     if metadata_file.is_file():
         metadata = json.loads(metadata_file.read_text(encoding='utf-8-sig'))
@@ -345,6 +357,12 @@ def detect_session(session, config, camera, preview_dir=None):
     if not paths:
         raise ValueError(f'No images in {session}')
     detector = create_detector(config['marker']['dictionary'])
+    validation = config.get('capture_type') == 'marker_validation'
+    optics = session_optics(config.get('sensor', {}), config['marker']['dictionary'], metadata,
+                            geometry=config['marker'] if validation else None)
+    config['_applied_optics'] = optics
+    if optics:
+        print(f"ArUco grid fit: {optics['lens']}, F/{optics['f_number']:g}", flush=True)
     views, dropped, rejected = [], [], []
     for path in paths:
         if (group_data or capture_split is not None) and path not in group_data:
@@ -362,7 +380,10 @@ def detect_session(session, config, camera, preview_dir=None):
         size = [image.shape[1], image.shape[0]]
         if size != camera['image_size']:
             raise ValueError(f'Image size {size} != calibrated size {camera["image_size"]}: {path}')
-        corners, duplicates = detect(image, detector)
+        unresolved = []
+        corners, duplicates = detect(image, detector, optics, unresolved)
+        rejected.extend(dict(info, id=mid, reason='unresolved_marker_grid') for mid in unresolved
+                        if mid in config['marker']['ids'])
         views.append(dict(info, corners=corners))
         rejected.extend(dict(info, id=mid, reason='duplicate_marker_id') for mid in duplicates)
         if preview_dir is not None:
@@ -407,7 +428,7 @@ def marker_edge_lengths(geometry):
 
 
 def save_geometry(path, geometry, reference, config, *,
-                  optimization_method, reference_marker_length_fixed=False):
+                  optimization_method, reference_marker_length_fixed=False, optics=None):
     document = {'schema_version': 1, 'instrument': dict(config['output']['instrument']),
                 'marker_positions': {mid: [FlowSequence(float(v) for v in point) for point in geometry[mid]] for mid in sorted(geometry)},
                 'tip_offset': FlowSequence(config['output']['tip_offset']),
@@ -417,6 +438,8 @@ def save_geometry(path, geometry, reference, config, *,
                 'scale_source': config['marker']['length_source'],
                 'reference_marker_length_fixed': bool(reference_marker_length_fixed),
                 'tip_offset_source': 'configured_not_calibrated'}
+    if optics:
+        document['marker_optics'] = dict(optics)
     temporary = path.with_name(f'.{path.stem}.{uuid.uuid4().hex}{path.suffix}')
     try:
         temporary.write_text(yaml.dump(document, Dumper=GeometryDumper, allow_unicode=True, sort_keys=False), encoding='utf-8')

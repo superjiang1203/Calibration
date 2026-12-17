@@ -15,6 +15,7 @@ def load_geometries(source):
     paths = sorted(source.glob("*.yaml")) if source.is_dir() else [source]
     targets, ids = {}, set()
     dictionary = None
+    optics = None
     for path in paths:
         try:
             doc = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
@@ -30,12 +31,18 @@ def load_geometries(source):
             raise ValueError(f"几何角点或参考码无效，{path}")
         if ids.intersection(points) or (dictionary and family != dictionary):
             raise ValueError("同时验证的几何文件须使用同一码字典，且各棒 ID 不得重复。")
+        if targets and optics != doc.get("marker_optics"):
+            raise ValueError("请分别验证使用不同角点模型的几何文件。")
+        optics = doc.get("marker_optics")
         dictionary = family
         ids.update(points)
         targets[ref] = (path, points)
     if not targets:
         raise ValueError("所选目录没有几何 YAML。")
-    return targets, {"dictionary": dictionary, "ids": sorted(ids)}
+    marker = {"dictionary": dictionary, "ids": sorted(ids)}
+    if optics:
+        marker["marker_optics"] = optics
+    return targets, marker
 
 
 def validate_geometry(args):

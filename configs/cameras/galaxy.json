@@ -6,7 +6,14 @@
   "width": 4504,
   "height": 4504,
   "exposure": 30000.0,
-  "gain":5.0,
+  "gain": 5.0,
+  "marker_optics": {
+    "method": "aruco_grid_v1",
+    "lens": "HN-P-1224-20M-C 1/1",
+    "f_number": 8.0,
+    "pixel_pitch_um": 2.74,
+    "wavelength_nm": 550
+  },
   "_comments": {
     "exposure": "曝光时间，单位微秒。",
     "gain": "增益，单位 dB。"

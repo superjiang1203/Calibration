@@ -130,14 +130,14 @@ def solve_targets(session, metadata, config, camera, measured, output, views, dr
         ref = marker['reference_marker_id']
         destination = output / target['output']['filename']
         quality = output / (f'marker_{ref}_calibration_quality.json' if batch else 'marker_calibration_quality.json')
-        selected, exclusions, duplicates = frames, dropped, rejected
+        selected, exclusions, rejected_ids = frames, dropped, rejected
         if batch:
             print(f'正在标定导航棒 {ref}，ID {ids}', flush=True)
             if accepted is not None:
                 selected = [view for view in frames if view['image'] in accepted[ref]]
                 exclusions = [row for row in dropped if row['image'] in accepted[ref]]
-            duplicates = [row for row in rejected if row['id'] in ids and
-                          (accepted is None or row['image'] in accepted[ref])]
+            rejected_ids = [row for row in rejected if row['id'] in ids and
+                            (accepted is None or row['image'] in accepted[ref])]
         # fit_board_geometry filters by this target's IDs before triangulation,
         # PnP and BA. Each solve owns its placements and refined board poses.
         try:
@@ -151,7 +151,12 @@ def solve_targets(session, metadata, config, camera, measured, output, views, dr
             summaries[ref] = {'passed': False, 'error': str(error)}
             write_json(quality, summaries[ref])
             continue
-        summary = quality_summary(report, session, exclusions, duplicates)
+        summary = quality_summary(report, session, exclusions, rejected_ids)
+        if training := report.get('training_observations'):
+            rms = float(np.sqrt(np.mean([row['rmse_px'] ** 2 for row in training])))
+            summary['training_rms_px'] = rms
+            print(f'顶部 {ref}，几何 BA 训练角点 RMS {rms:.4f} px，'
+                  f'{len(training)} 次码观测，{report["training_image_count"]} 张图。', flush=True)
         write_json(quality, summary)
         validation = summary['validation']
         summaries[ref] = {'passed': summary['passed'], 'quality': quality.name,
@@ -172,7 +177,8 @@ def solve_targets(session, metadata, config, camera, measured, output, views, dr
             raise ValueError(f'导航棒 {ref} 未通过导出检查，请查看 {quality.name}')
         if not summary['passed']:
             print(f'几何文件可导出。诊断检查结果见 {quality.name}。', flush=True)
-        save_geometry(destination, geometry, ref, target, optimization_method=method)
+        save_geometry(destination, geometry, ref, target, optimization_method=method,
+                      optics=config.get('_applied_optics'))
         results[ref] = str(destination)
         summaries[ref]['geometry'] = destination.name
         print(f'Reference ID: {ref}; marker edges (mm): {marker_edge_lengths(geometry)}', flush=True)

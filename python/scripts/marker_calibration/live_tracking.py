@@ -58,7 +58,7 @@ class LiveTracking:
         if not self.points or any(p.shape != (4, 3) or not np.isfinite(p).all() for p in self.points.values()):
             raise ValueError("Geometry YAML must contain four finite 3D corners for each marker.")
         dictionary = document["instrument"]["marker_dictionary"]
-        self.tracker = NavigationTracking(dictionary, self.points)
+        self.tracker = NavigationTracking(dictionary, self.points, document.get("marker_optics"))
         self.tracking_adapter = None
         self.tip = None
         if document.get("tip_offset_source") == "fixed_sphere_center_multi_pose_pivot":

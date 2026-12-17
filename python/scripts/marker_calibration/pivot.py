@@ -13,6 +13,7 @@ from scipy.optimize import least_squares
 
 from .geometry import MARKER_OBSERVATION_LIMIT_PX, filter_view_markers, marker_pose_consensus
 from .marker_io import create_detector, detect, load_camera, marker_edge_lengths
+from .optical_corners import session_optics
 
 
 MAX_PIVOT_TRAIN_RMS_MM = 0.5
@@ -71,7 +72,7 @@ def marker_holdout(observed, geometry, camera, threshold):
 
 
 def capture_poses(paths, geometry, camera, detector, threshold=MARKER_OBSERVATION_LIMIT_PX,
-                  diagnostics=None, measurements=None):
+                  diagnostics=None, measurements=None, optics=None):
     accepted, rejected = [], []
     # The support threshold is only for the independent leave-one-marker check.
     # Frame selection always uses the same strict per-ID rule as geometry BA.
@@ -94,11 +95,13 @@ def capture_poses(paths, geometry, camera, detector, threshold=MARKER_OBSERVATIO
             continue
         if list(image.shape[:2][::-1]) != camera["image_size"]:
             raise ValueError(f"Image size differs from intrinsics: {path}")
-        corners, duplicates = detect(image, detector)
+        unresolved = []
+        corners, duplicates = detect(image, detector, optics, unresolved)
         print(f"{path.name}: IDs={sorted(corners)}", flush=True)
         observed = {mid: corners[mid] for mid in sorted(geometry.keys() & corners.keys())}
         record = {"image": path.name, "detected_ids": sorted(corners),
-                  "observed_ids": list(observed), "duplicate_ids_rejected": duplicates}
+                  "observed_ids": list(observed), "duplicate_ids_rejected": duplicates,
+                  "unresolved_grid_ids": unresolved}
         if len(observed) < 2:
             rejected.append(dict(record, ids=list(observed), reason="fewer than two markers"))
             print("  PnP: fewer than two target markers; rejected.", flush=True)
@@ -162,6 +165,7 @@ def run_configured(command, config_path, session=None, *, geometry=None, camera_
         }, sort_keys=True).encode("utf-8")).hexdigest()
         capture_config.update(
             capture_type="marker_pivot",
+            pivot_optics=document.get("marker_optics"),
             pivot_geometry=str(geometry),
             pivot_geometry_sha256=geometry_hash,
             capture_split_minimum={
@@ -345,13 +349,19 @@ def main(argv=None):
     }
     camera = load_camera(args.intrinsics)
     detector = create_detector(document["instrument"]["marker_dictionary"])
+    optics = session_optics({"sensor_type": "galaxy"}, document["instrument"]["marker_dictionary"],
+                            metadata if args.session else None, geometry=document)
+    if optics:
+        print(f"ArUco grid fit: {optics['lens']}, F/{optics['f_number']:g}", flush=True)
     holdout = []
     measurements = {} if args.imu_mount else None
     train, train_rejected = capture_poses(
         paths_train, geometry, camera, detector, diagnostics=holdout, measurements=measurements,
+        optics=optics,
     )
     test, test_rejected = capture_poses(
         paths_test, geometry, camera, detector, diagnostics=holdout, measurements=measurements,
+        optics=optics,
     )
     detected_ids = sorted({mid for _, _, row in train + test for mid in row["observed_ids"]}
                           | {mid for row in train_rejected + test_rejected for mid in row.get("observed_ids", [])})

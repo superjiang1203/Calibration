@@ -42,7 +42,7 @@ from .rion import receive as receive_rion
 from .relay import forward
 
 
-def detect(gray, detector, ids, maximum=1600):
+def detect(gray, detector, ids, maximum=1600, optics=None):
     factor = min(1.0, maximum / max(gray.shape))
     small = (
         cv2.resize(gray, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA)
@@ -66,6 +66,14 @@ def detect(gray, detector, ids, maximum=1600):
             rejected[mid] = "duplicate"
             continue
         p = (points.reshape(4, 2) + 0.5) / scale - 0.5
+        if optics:
+            from ..marker_calibration.marker_io import refine_marker_corners
+            fit = refine_marker_corners(gray, {mid: p}, optics)
+            if mid in fit:
+                result[mid] = fit[mid]
+            else:
+                rejected[mid] = "unresolved_marker_grid"
+            continue
         low = np.maximum(0, np.floor(p.min(axis=0) - 20).astype(int))
         high = np.minimum(
             [gray.shape[1], gray.shape[0]], np.ceil(p.max(axis=0) + 20).astype(int)
@@ -405,6 +413,7 @@ def main():
     cv2.setNumThreads(2)
     geometry_bytes = Path(args.geometry).read_bytes()
     geometry = yaml.safe_load(geometry_bytes.decode("utf-8"))
+    optics = geometry.get("marker_optics") if args.camera == "galaxy" else None
     calibration_sha = hashlib.sha256(geometry_bytes).hexdigest()
     tip_offset = None
     if geometry.get("tip_offset_source") == "fixed_sphere_center_multi_pose_pivot":
@@ -1115,7 +1124,7 @@ def main():
             original, captured, k, d = frame
             gray = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY) if original.ndim == 3 else original
             last_sequence = sequence
-            observed, rejected = detect(gray, detector, points)
+            observed, rejected = detect(gray, detector, points, optics=optics)
             processed += 1
             frame_times.append(time.monotonic())
             fps = (

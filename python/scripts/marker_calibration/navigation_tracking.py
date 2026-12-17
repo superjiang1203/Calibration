@@ -5,9 +5,11 @@ import time
 import cv2
 import numpy as np
 
+from .marker_io import refine_marker_corners
+
 
 class NavigationTracking:
-    def __init__(self, dictionary, points):
+    def __init__(self, dictionary, points, optics=None):
         parameters = cv2.aruco.DetectorParameters()
         parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
         parameters.cornerRefinementWinSize = 2
@@ -20,6 +22,7 @@ class NavigationTracking:
         self.detector = cv2.aruco.ArucoDetector(
             cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary)), parameters)
         self.points = points
+        self.optics = optics if dictionary == "DICT_4X4_100" else None
         self.reset()
 
     def reset(self):
@@ -40,7 +43,7 @@ class NavigationTracking:
             return None
         return start, stop
 
-    def detect(self, image):
+    def detect(self, image, original=None):
         image_size = np.asarray(image.shape[1::-1])
         roi = self._roi(image_size)
         corners = ids = None
@@ -64,6 +67,11 @@ class NavigationTracking:
                 corners = [corner * np.float32(1 / scale) for corner in corners]
         measured = [(int(mid), corner.reshape(4, 2).astype(np.float64))
                     for mid, corner in zip(ids.ravel(), corners) if mid in self.points] if ids is not None else []
+        if measured and self.optics and original is not None and original.ndim == 2:
+            # The search image can be blurred or reduced; measure edges on raw pixels.
+            ids_seen = [mid for mid, _ in measured]
+            unique = {mid: p for mid, p in measured if ids_seen.count(mid) == 1}
+            measured = list(refine_marker_corners(original, unique, self.optics).items())
         now = time.monotonic()
         if measured:
             points = np.concatenate([corners for _, corners in measured])
@@ -108,9 +116,10 @@ class NavigationTracking:
 
     def track(self, image, k, d):
         try:
+            original = image
             if image.ndim == 2:
                 image = cv2.GaussianBlur(image, (5, 5), 0.7)
-            measured = self.detect(image)
+            measured = self.detect(image, original)
         except cv2.error:
             self.reset()
             return [], None

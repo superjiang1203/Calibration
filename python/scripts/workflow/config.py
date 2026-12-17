@@ -22,7 +22,7 @@ _PROFILE_KEYS = {
     "gain_auto", "gain_db", "gain_sdk", "gain_feature", "gamma_enabled", "offset_x", "offset_y",
     "pixel_format", "laser_mode", "white_balance_mode", "white_balance_kelvin",
     "white_balance_warmup_frames", "galaxy_backend", "gxipy_path", "notes",
-    "_comment", "_comments", "exposure_mode", "exposure_warmup_frames",
+    "_comment", "_comments", "exposure_mode", "exposure_warmup_frames", "marker_optics",
 }
 
 
@@ -87,6 +87,11 @@ def validate_sensor_profile(profile, profile_path, label='camera'):
     if type(profile.get("schema_version")) is not int or profile["schema_version"] != 1:
         raise ValueError(f"Sensor profile {label} schema_version must be 1")
     sensor_type = profile.get("sensor_type")
+    if "marker_optics" in profile:
+        if sensor_type != "galaxy":
+            raise ValueError("marker_optics requires Galaxy")
+        from ..marker_calibration.optical_corners import optical_sigma
+        optical_sigma(profile["marker_optics"])
     if sensor_type not in ("orbbec", "galaxy", "opencv", "vcamera"):
         raise ValueError(f"Sensor {label} sensor_type must be orbbec, galaxy, opencv or vcamera")
     profile = normalize_controls(profile, label)

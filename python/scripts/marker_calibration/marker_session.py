@@ -18,6 +18,7 @@ from ..sensor_intrinsics.detection import prepare_gray8
 from .geometry import MIN_EXPORT_MARKER_IMAGES
 from .marker_io import (create_detector, detect, detect_gray, detection_gray, refine_marker_corners,
                         validate_capture_targets)
+from .optical_corners import session_optics
 
 
 class StableLabels:
@@ -359,11 +360,11 @@ class CaptureGroups:
                 pose = flipped
         return pose
 
-    def measure(self, image, detector):
+    def measure(self, image, detector, optics=None):
         split = self.metadata['capture_split']
         records = self.placement_records() if split == 'train' else []
         pose = self.board_pose(image, records)
-        corners, _ = detect(image, detector)
+        corners, _ = detect(image, detector, optics)
         visible = {mid: corners[mid] for mid in sorted(self.ids & corners.keys())}
         status = self.status()
         references = []
@@ -510,7 +511,7 @@ class CaptureGroups:
                 'mm': distances}
 
 
-def live_preview(image, detector, max_dimension=1200, label_state=None):
+def live_preview(image, detector, max_dimension=1200, label_state=None, optics=None):
     """Bound live work to preview pixels; calibration redetects the saved originals."""
     original = prepare_gray8(image)
     gray = original
@@ -522,7 +523,7 @@ def live_preview(image, detector, max_dimension=1200, label_state=None):
     corners, duplicates = detect_gray(gray, detector)
     axis_scale = np.array([gray.shape[1] / original.shape[1], gray.shape[0] / original.shape[0]])
     full_corners = {mid: (points + 0.5) / axis_scale - 0.5 for mid, points in corners.items()}
-    full_corners = refine_marker_corners(original, full_corners)
+    full_corners = refine_marker_corners(original, full_corners, optics)
     corners = {mid: (points + 0.5) * axis_scale - 0.5 for mid, points in full_corners.items()}
     preview = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
     for mid, points in corners.items():
@@ -550,6 +551,7 @@ def _capture_session(config, session, camera, resume, view):
     validation = capture_type == 'marker_validation'
     view.pausable = pivot or bool(config['marker'].get('checkerboard'))
     sensor = dict(config['sensor'], label='marker_camera')
+    optics = None
     directories = sensor_image_directories([sensor])
     directory = directories['marker_camera']
     detector = create_detector(config['marker']['dictionary'])
@@ -713,7 +715,7 @@ def _capture_session(config, session, camera, resume, view):
         view.log(f'已切换到第 {groups.index + 1} 组，候选码 {view.group_status["planned_ids"]}。')
 
     def open_camera():
-        nonlocal camera, factory
+        nonlocal camera, factory, optics
         opened = open_sources([sensor])
         try:
             current = opened[0][0].metadata()
@@ -744,6 +746,11 @@ def _capture_session(config, session, camera, resume, view):
             if size is not None and list(size) != list(camera['image_size']):
                 raise ValueError(f'相机图像尺寸 {size} 与所选内参的尺寸 {camera["image_size"]} 不一致。')
             metadata['sensors'][0]['capture_metadata'] = current
+            geometry = {'marker_optics': config.get('pivot_optics')} if pivot else (
+                config['marker'] if validation else None)
+            optics = session_optics(sensor, config['marker']['dictionary'], metadata, geometry=geometry)
+            if optics:
+                view.log(f"已启用 ArUco 内外边缘联合定位，{optics['lens']}，F/{optics['f_number']:g}。")
             return opened
         except Exception:
             for adapter, _ in reversed(opened):
@@ -784,7 +791,7 @@ def _capture_session(config, session, camera, resume, view):
             image = images['marker_camera']
             if [image.shape[1], image.shape[0]] != camera['image_size']:
                 raise ValueError('Live image dimensions do not match camera calibration')
-            preview, corners, duplicates = live_preview(image, detector, label_state=label_state)
+            preview, corners, duplicates = live_preview(image, detector, label_state=label_state, optics=optics)
             lines = [f'SPACE: save   Q/ESC: finish   Saved: {len(paths)}']
             if pivot:
                 lines.append(f'T: calibration   V: validation   Current: {metadata["capture_split"]}')
@@ -853,14 +860,14 @@ def _capture_session(config, session, camera, resume, view):
                 visible = corners if allowed is None else {mid: p for mid, p in corners.items() if mid in allowed}
                 if groups:
                     try:
-                        record = groups.measure(image, detector)
+                        record = groups.measure(image, detector, optics)
                     except (ValueError, cv2.error) as error:
                         message = f'未保存当前帧。{error}'
                         view.marker_save_feedback = {'saved': False, 'message': message}
                         view.log(message)
                         continue
                 elif validation:
-                    full_corners, _ = detect(image, detector)
+                    full_corners, _ = detect(image, detector, optics)
                     rods = {ref: sorted(set(ids) & full_corners.keys())
                             for ref, ids in config['validation_ids'].items()}
                     accepted = [ref for ref, ids in rods.items() if len(ids) >= 2]
@@ -872,7 +879,7 @@ def _capture_session(config, session, camera, resume, view):
                     record = {'ids': sorted(mid for ref in accepted for mid in rods[ref]),
                               'target_references': accepted, 'ids_source': 'full_resolution'}
                 elif pivot:
-                    full_corners, _ = detect(image, detector)
+                    full_corners, _ = detect(image, detector, optics)
                     visible = {mid: full_corners[mid] for mid in sorted(set(allowed) & full_corners.keys())}
                     if len(visible) < 2 and 'pivot_imu_capture' not in config:
                         message = '未保存当前帧。原图中至少需要两个靶标码。'
@@ -908,6 +915,10 @@ def _capture_session(config, session, camera, resume, view):
                 seen.update(record['ids'])
                 current = adapters[0][0].metadata()
                 metadata['sensors'][0]['capture_metadata'] = current
+                features = current.get('features', {})
+                for key in ('exposure_us', 'gain_db'):
+                    if features.get(key) is not None:
+                        record[key] = features[key]
                 metadata['saved_views'].append(dict(record, image=relative, elapsed_s=time.monotonic() - started,
                                                     frame_host_timestamp_us=timestamps['marker_camera']))
                 metadata['calibration_complete'] = False
