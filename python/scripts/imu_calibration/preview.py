@@ -25,7 +25,7 @@ import numpy as np
 import yaml
 
 from ...common.GalaxyCamera import GalaxyCamera
-from ..marker_calibration.checkerboard import black_border_corners
+from ..marker_calibration.marker_io import detect_gray, preview_gray, refine_marker_corners, rescale_corners
 from ..sensor_capture.galaxy_controls import (
     CAMERA_SETTINGS,
     apply_camera_setting,
@@ -42,54 +42,11 @@ from .rion import receive as receive_rion
 from .relay import forward
 
 
-def detect(gray, detector, ids, maximum=1600, optics=None):
-    factor = min(1.0, maximum / max(gray.shape))
-    small = (
-        cv2.resize(gray, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA)
-        if factor < 1
-        else gray
-    )
-    polygons, decoded, _ = detector.detectMarkers(small)
-    result = {}
-    rejected = {}
-    if decoded is None:
-        return result, rejected
-    scale = np.array([small.shape[1] / gray.shape[1], small.shape[0] / gray.shape[0]])
-    duplicate = {
-        int(mid) for mid in decoded.ravel() if np.count_nonzero(decoded == mid) > 1
-    }
-    for mid, points in zip(decoded.ravel(), polygons):
-        mid = int(mid)
-        if mid not in ids:
-            continue
-        if mid in duplicate:
-            rejected[mid] = "duplicate"
-            continue
-        p = (points.reshape(4, 2) + 0.5) / scale - 0.5
-        if optics:
-            from ..marker_calibration.marker_io import refine_marker_corners
-            fit = refine_marker_corners(gray, {mid: p}, optics)
-            if mid in fit:
-                result[mid] = fit[mid]
-            else:
-                rejected[mid] = "unresolved_marker_grid"
-            continue
-        low = np.maximum(0, np.floor(p.min(axis=0) - 20).astype(int))
-        high = np.minimum(
-            [gray.shape[1], gray.shape[0]], np.ceil(p.max(axis=0) + 20).astype(int)
-        )
-        x, y = low
-        xx, yy = high
-        smooth = cv2.GaussianBlur(gray[y:yy, x:xx], (3, 3), 0.65)
-        refined, q = black_border_corners(smooth, p - low, return_quality=True)
-        refined += low
-        longest = np.linalg.norm(refined - np.roll(refined, 1, axis=0), axis=1).max()
-        ratio = abs(cv2.contourArea(refined.astype(np.float32))) / max(longest**2, 1)
-        if not q["valid"] or ratio < 0.25:
-            rejected[mid] = q["reason"] if not q["valid"] else "grazing angle"
-            continue
-        result[mid] = refined
-    return result, rejected
+def detect(gray, detector, ids, maximum=1600):
+    small = preview_gray(gray, maximum)
+    corners, duplicates = detect_gray(small, detector)
+    measured = {mid: rescale_corners(p, small, gray) for mid, p in corners.items() if mid in ids}
+    return measured, {mid: "duplicate" for mid in duplicates if mid in ids}
 
 
 def estimate_pose(points, measured, k, d):
@@ -173,6 +130,41 @@ def estimate_pose(points, measured, k, d):
     return r, t
 
 
+def visual_pose(points, observed, k, d):
+    solved = estimate_pose(points, observed, k, d) if observed else None
+    projections, errors = {}, {}
+    if solved:
+        for mid, pixels in observed.items():
+            predicted = cv2.projectPoints(points[mid], *solved, k, d)[0].reshape(-1, 2)
+            projections[mid] = predicted
+            errors[mid] = float(np.sqrt(np.mean(np.sum((predicted - pixels)**2, axis=1))))
+    return solved, projections, {
+        "visible_ids": sorted(observed),
+        "pose_found": bool(solved),
+        "fit_rmse_px": float(np.sqrt(np.mean(np.square(list(errors.values()))))) if errors else None,
+        "per_marker_rmse_px": errors,
+        "translation_mm": solved[1].ravel().tolist() if solved else None,
+        "rotation_rodrigues": solved[0].ravel().tolist() if solved else None,
+    }
+
+
+def calibration_vision(image, state, points, optics):
+    """Only refine frames selected for the stationary mount solve."""
+    if state["quality_rejection"] == "camera_settings_pending":
+        return state
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    seeds = {int(mid): np.asarray(p) for mid, p in state["measured_corners_px"].items()}
+    observed = refine_marker_corners(gray, seeds, optics)
+    solved, _, pose = visual_pose(points, observed, np.asarray(state["camera_matrix"]),
+                                 np.asarray(state["distortion_coefficients"]))
+    result = dict(state, **pose)
+    result.pop("imu_assisted_pose", None)
+    result["camera_from_marker"] = cv2.Rodrigues(solved[0])[0].tolist() if solved else None
+    result["measured_corners_px"] = {str(mid): p.tolist() for mid, p in observed.items()}
+    result["quality_rejection"] = mount_pose_rejection(result, points)
+    return result
+
+
 def overlay(
     gray,
     observed,
@@ -185,14 +177,12 @@ def overlay(
     fps,
     imu=None,
 ):
-    ids = sorted(observed)
-    solved = estimate_pose(points, observed, k, d) if observed else None
+    solved, projections, pose = visual_pose(points, observed, k, d)
+    ids = pose["visible_ids"]
     factor = min(1.0, 1280 / max(gray.shape))
     canvas = cv2.cvtColor(
         cv2.resize(gray, None, fx=factor, fy=factor), cv2.COLOR_GRAY2BGR
     )
-    per_marker = {}
-    fitting_errors = []
     imu_pixels = None
 
     def xy(p):
@@ -222,10 +212,7 @@ def overlay(
     if solved:
         r, t = solved
         for mid, p in observed.items():
-            predicted = cv2.projectPoints(points[mid], r, t, k, d)[0].reshape(-1, 2)
-            delta = np.linalg.norm(predicted - p, axis=1)
-            per_marker[mid] = float(np.sqrt(np.mean(delta**2)))
-            fitting_errors.extend(delta.tolist())
+            predicted = projections[mid]
             cv2.polylines(
                 canvas,
                 [np.rint(predicted * factor).astype(np.int32)],
@@ -244,22 +231,12 @@ def overlay(
             canvas, k * factor + np.diag([0.0, 0.0, 1.0 - factor]), d, r, t, 20.0, 2
         )
         imu_pixels = project_imu_axes(imu, t, k, d)
-        translation = t.ravel().tolist()
-        rotation = r.ravel().tolist()
-    else:
-        translation = rotation = None
-    rms = lambda v: float(np.sqrt(np.mean(np.asarray(v) ** 2))) if v else None
     status = {
         "sequence": sequence,
-        "visible_ids": ids,
+        **pose,
         "rejected": rejected,
-        "pose_found": bool(solved),
         "imu_axes_at_marker_origin": imu_pixels is not None,
         "full_projection_scale": factor,
-        "fit_rmse_px": rms(fitting_errors),
-        "per_marker_rmse_px": per_marker,
-        "translation_mm": translation,
-        "rotation_rodrigues": rotation,
         "capture_to_processing_ms": age_ms,
         "processing_fps": fps,
         "pose_note": "single planar marker: ambiguous"
@@ -335,7 +312,7 @@ def overlay(
                 cv2.LINE_AA,
             )
             if solved:
-                pred = cv2.projectPoints(points[mid], *solved, k, d)[0].reshape(-1, 2)
+                pred = projections[mid]
                 for a, b in zip(p, pred):
                     aa = tuple(np.rint((a - lo) * f).astype(int))
                     bb = tuple(np.rint((b - lo) * f).astype(int))
@@ -731,7 +708,9 @@ def main():
                                     return {"path": image_path.relative_to(path.parent).as_posix(), "sequence": sequence}
 
                                 mount.capture(packet.get("split"), imu_state.selected_source(), camera_epoch,
-                                              imu_state.samples_between, save_frame)
+                                              imu_state.samples_between, save_frame,
+                                              fit_vision=lambda image, state: calibration_vision(
+                                                  image, state, points, optics))
                                 imu_state.reset()
                             else:
                                 result = mount.solve(camera_epoch)
@@ -1124,7 +1103,7 @@ def main():
             original, captured, k, d = frame
             gray = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY) if original.ndim == 3 else original
             last_sequence = sequence
-            observed, rejected = detect(gray, detector, points, optics=optics)
+            observed, rejected = detect(gray, detector, points)
             processed += 1
             frame_times.append(time.monotonic())
             fps = (

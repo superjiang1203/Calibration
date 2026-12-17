@@ -306,7 +306,7 @@ class MountSession:
                 self.finished = False
                 raise
 
-    def capture(self, split, source, camera_epoch, imu_history, save_frame=None):
+    def capture(self, split, source, camera_epoch, imu_history, save_frame=None, fit_vision=None):
         now = time.monotonic()
         with self.lock:
             if split is not None and split != self.phase:
@@ -333,6 +333,10 @@ class MountSession:
                         row["raw_frame"] = save_frame(image, self.report_path, attempt["pose"],
                                                       row["vision"]["sequence"])
                     attempt["raw_frame"] = records[-1]["raw_frame"]
+                if fit_vision is not None:
+                    for row, (_, vision, _, image) in zip(records, window):
+                        if vision is not None:
+                            row["vision"] = fit_vision(image, vision)
                 self._capture_pose(records, attempt, source, camera_epoch, now)
             except (OSError, ValueError) as error:
                 attempt["error"] = str(error)

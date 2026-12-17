@@ -165,7 +165,6 @@ def run_configured(command, config_path, session=None, *, geometry=None, camera_
         }, sort_keys=True).encode("utf-8")).hexdigest()
         capture_config.update(
             capture_type="marker_pivot",
-            pivot_optics=document.get("marker_optics"),
             pivot_geometry=str(geometry),
             pivot_geometry_sha256=geometry_hash,
             capture_split_minimum={

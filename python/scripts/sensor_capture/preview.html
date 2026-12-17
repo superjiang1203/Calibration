@@ -182,7 +182,6 @@ img { display: block; margin: 0 auto; max-width: 100%; max-height: 75vh; }
     <p id="status" role="status"></p>
     <p id="groupStatus" role="status" hidden></p>
     <p id="markerSaveFeedback" role="status" hidden></p>
-    <p id="markerRanges" hidden></p>
     <p id="previewTiming" hidden></p>
     <p id="imuAlignment" role="status" hidden></p>
 </div>
@@ -291,7 +290,6 @@ function renderRodProgress(group, validation) {
     }
 }
 const markerSaveFeedback = document.querySelector('#markerSaveFeedback');
-const markerRanges = document.querySelector('#markerRanges');
 const previewTiming = document.querySelector('#previewTiming');
 const imuAlignment = document.querySelector('#imuAlignment');
 const finish = document.querySelector('#finish');
@@ -717,16 +715,6 @@ async function refresh() {
         markerSaveFeedback.hidden = !shot;
         markerSaveFeedback.textContent = shot?.message || '';
         markerSaveFeedback.dataset.saved = shot ? String(shot.saved) : '';
-        markerRanges.hidden = !state.group || state.state !== 'connected';
-        if (!markerRanges.hidden) {
-            const ranges = state.marker_distances;
-            const entries = Object.entries(ranges?.mm || {});
-            const values = entries.map(([id, mm]) => `ID ${id} ${mm == null ? '—' : '≈ ' + Math.round(mm) + ' mm'}`);
-            const hint = ranges?.status === 'board_unavailable' ? '请让完整棋盘进入画面'
-                : !entries.length ? '等待检测到靶标码' : entries.some(([, mm]) => mm == null)
-                    ? '— 表示需要更多有效视角或当前观测未通过检查' : '';
-            markerRanges.textContent = ['码心到相机', ...values, hint].filter(Boolean).join(' · ');
-        }
         renderRodProgress(group, split?.split === 'test');
         if (group && !group.targets?.length) {
             const pools = group.pair_candidates?.length ? group.pair_candidates : [group.planned_ids || []];

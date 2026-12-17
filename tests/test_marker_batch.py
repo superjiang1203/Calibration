@@ -23,9 +23,8 @@ class MarkerBatchTest(unittest.TestCase):
 
     def measure(self, *ids):
         corners = {mid: np.array([[1., 1.], [2., 1.], [2., 2.], [1., 2.]]) for mid in ids}
-        with patch.object(self.groups, "board_pose", return_value=np.eye(4)), \
-                patch.object(marker_session, "detect", return_value=(corners, [])):
-            return self.groups.measure(None, None)
+        with patch.object(self.groups, "board_pose", return_value=np.eye(4)):
+            return self.groups.measure(None, corners)
 
     def test_staggered_faces_and_legacy_resume(self):
         from copy import deepcopy

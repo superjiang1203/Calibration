@@ -60,7 +60,6 @@ class CaptureView:
         self.group_status = None
         self.capture_split = None
         self._requested_capture_split = None
-        self.marker_distances = None
         self.marker_save_feedback = None
         self.server = None
         self.requests = Queue()
@@ -159,7 +158,6 @@ class CaptureView:
                             group=view.group_status,
                             capture_split=view.capture_split,
                             can_pause=view.pausable or view.group_status is not None,
-                            marker_distances=view.marker_distances,
                             marker_save_feedback=view.marker_save_feedback,
                             title=view.title,
                             devices=dict(view.device_states),

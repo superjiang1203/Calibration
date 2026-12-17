@@ -7,7 +7,7 @@ import yaml
 from ..imu_calibration.alignment import load_mount
 from ..imu_calibration.attitude import ImuState
 from .corner_measurement import sdk_camera
-from .marker_io import create_detector, load_camera, refine_marker_corners
+from .marker_io import create_detector, load_camera, preview_gray, rescale_corners
 from ..sensor_intrinsics.detection import prepare_gray8
 from .navigation_tracking import NavigationTracking
 from .pose_ekf import PoseEKF
@@ -22,30 +22,17 @@ DIRECT_DICTIONARIES = ("DICT_APRILTAG_36h11", "DICT_ARUCO_ORIGINAL") + tuple(
 
 class LiveMarkerDetection:
     def __init__(self, dictionary):
-        self.detector = create_detector(dictionary)
+        self.detector = create_detector(dictionary, preview=True)
 
     def overlay(self, image, preview, _adapter):
-        gray = prepare_gray8(image)
-        search_scale = min(1.0, 2048 / max(gray.shape))
-        search = cv2.resize(gray, None, fx=search_scale, fy=search_scale) if search_scale < 1 else gray
-        # Reproduce the linear 99th percentile without partitioning a copy of the image.
-        counts = cv2.calcHist([search], [0], None, [256], [0, 256]).ravel()
-        rank = 0.99 * (search.size - 1)
-        lower = int(rank)
-        lo, hi = np.searchsorted(counts.cumsum(), [lower + 1, int(np.ceil(rank)) + 1])
-        high = lo + (rank - lower) * (hi - lo)
-        if 0 < high < 160:
-            search = cv2.convertScaleAbs(search, alpha=min(4.0, 220.0 / high))
-        if search_scale < 1 and image.ndim == 2:
-            search = cv2.GaussianBlur(search, (3, 3), 0.5)
+        search = preview_gray(image, 2048)
         corners, ids, _ = self.detector.detectMarkers(search)
         self.observations = []
         display = cv2.cvtColor(preview, cv2.COLOR_GRAY2BGR) if preview.ndim == 2 else preview.copy()
         if ids is not None:
-            points = refine_marker_corners(gray, dict(enumerate(corner / search_scale for corner in corners)))
-            self.observations = [(int(ids.flat[i]), pixels) for i, pixels in points.items()]
-            scale = np.asarray(preview.shape[1::-1]) / np.asarray(image.shape[1::-1])
-            scaled = [(corner * scale).astype(np.float32).reshape(1, 4, 2) for corner in points.values()]
+            points = rescale_corners(np.asarray(corners).reshape(-1, 4, 2), search, image)
+            self.observations = list(zip(ids.ravel().tolist(), points))
+            scaled = rescale_corners(points, image, preview).astype(np.float32).reshape(-1, 1, 4, 2)
             cv2.aruco.drawDetectedMarkers(display, scaled, ids)
         return display
 
@@ -58,7 +45,7 @@ class LiveTracking:
         if not self.points or any(p.shape != (4, 3) or not np.isfinite(p).all() for p in self.points.values()):
             raise ValueError("Geometry YAML must contain four finite 3D corners for each marker.")
         dictionary = document["instrument"]["marker_dictionary"]
-        self.tracker = NavigationTracking(dictionary, self.points, document.get("marker_optics"))
+        self.tracker = NavigationTracking(dictionary, self.points)
         self.tracking_adapter = None
         self.tip = None
         if document.get("tip_offset_source") == "fixed_sphere_center_multi_pose_pivot":

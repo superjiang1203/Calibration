@@ -241,9 +241,9 @@ def load_camera(path):
     return {'matrix': k, 'distortion': d, 'image_size': size}
 
 
-def create_detector(dictionary):
+def create_detector(dictionary, *, preview=False):
     params = cv2.aruco.DetectorParameters()
-    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_CONTOUR
+    params.cornerRefinementMethod = (cv2.aruco.CORNER_REFINE_NONE if preview else cv2.aruco.CORNER_REFINE_CONTOUR)
     params.cornerRefinementWinSize = 2
     params.adaptiveThreshWinSizeMin = 3
     params.adaptiveThreshWinSizeMax = 33
@@ -259,10 +259,28 @@ def create_detector(dictionary):
 def detection_gray(image):
     """Adjust thresholding intensity for dim captures without changing pixel geometry."""
     gray = prepare_gray8(image)
-    high = float(np.percentile(gray, 99))
+    # Equivalent linear percentile for Mono8 without partitioning a frame copy.
+    counts = cv2.calcHist([gray], [0], None, [256], [0, 256]).ravel()
+    rank = .99 * (gray.size - 1)
+    lower = int(rank)
+    lo, hi = np.searchsorted(counts.cumsum(dtype=np.float64), [lower + 1, int(np.ceil(rank)) + 1])
+    high = lo + (rank - lower) * (hi - lo)
     if 0 < high < 160:
         gray = cv2.convertScaleAbs(gray, alpha=min(4.0, 220.0 / high))
     return gray
+
+
+def preview_gray(image, maximum):
+    gray = prepare_gray8(image)
+    factor = min(1., maximum / max(gray.shape))
+    if factor < 1:
+        gray = cv2.resize(gray, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA)
+    return detection_gray(gray)
+
+
+def rescale_corners(points, source, destination):
+    scale = np.asarray(destination.shape[1::-1]) / source.shape[1::-1]
+    return (points + .5) * scale - .5
 
 
 def detect(image, detector, optics=None, unresolved=None):

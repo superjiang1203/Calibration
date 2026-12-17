@@ -38,6 +38,30 @@ class OpticalCornerTests(unittest.TestCase):
                 self.assertIn(54, found)
                 self.assertLess(np.linalg.norm(found[54] - corners, axis=1).max(), .2)
 
+    def test_lightweight_preview_and_calibration_are_separate(self):
+        from python.scripts.imu_calibration import preview
+        from python.scripts.marker_calibration.live_tracking import LiveMarkerDetection
+        from python.scripts.marker_calibration.marker_session import live_preview
+
+        gray = np.full((600, 800), 255, np.uint8)
+        dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_100)
+        gray[180:420, 280:520] = cv2.aruco.generateImageMarker(dictionary, 54, 240)
+        detector = marker_io.create_detector(self.family, preview=True)
+        self.assertEqual(detector.getDetectorParameters().cornerRefinementMethod, cv2.aruco.CORNER_REFINE_NONE)
+        with patch.object(marker_io, 'refine_grid', wraps=refine_grid) as grid:
+            image, ids, duplicates = live_preview(gray, detector, max_dimension=400)
+            self.assertEqual(list(ids), [54])
+            self.assertFalse(duplicates)
+            direct = LiveMarkerDetection(self.family)
+            direct.overlay(gray, image, None)
+            self.assertEqual(direct.observations[0][0], 54)
+            observed, _ = preview.detect(gray, detector, [54], maximum=400)
+            np.testing.assert_allclose(observed[54].mean(0), [399.5, 299.5], atol=1.)
+            grid.assert_not_called()
+            found, _ = marker_io.detect(gray, marker_io.create_detector(self.family), self.optics)
+            self.assertIn(54, found)
+            grid.assert_called_once()
+
     def test_unresolved_grid_not_used_as_a_measurement(self):
         p = np.array([[10, 10], [100, 10], [100, 100], [10, 100]], float)
         gray = np.zeros((120, 120), np.uint8)
