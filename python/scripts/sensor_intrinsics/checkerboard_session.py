@@ -84,7 +84,7 @@ def _capture_session(config, session_path, view):
     preview_only = config['mode'] == 'camera_preview'
     threaded_preview = view.web and preview_only and len(labels) == 1
     if threaded_preview and tracking is not None:
-        from ..marker_calibration.corner_measurement import CornerMeasurement
+        from ..marker_calibration.corner_measurement import CornerMeasurement, refine_observations
         view.corner_measurement = CornerMeasurement()
     measurement = view.corner_measurement
     reader = None
@@ -226,7 +226,8 @@ def _capture_session(config, session_path, view):
                                 tip_roi = tracking.tip_roi
                             if measurement and measurement.running:
                                 try:
-                                    measurement.record(last_frame, tracking.observations)
+                                    observations = refine_observations(image, tracking.observations)
+                                    measurement.record(last_frame, observations)
                                 except Exception as error:
                                     measurement.cancel(f'角点测量失败，{error}')
                             tracking_error = None

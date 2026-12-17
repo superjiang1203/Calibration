@@ -193,7 +193,7 @@ img { display: block; margin: 0 auto; max-width: 100%; max-height: 75vh; }
         <button id="cornerSamples">导出逐帧 CSV</button>
     </div>
     <div class="corner-scroll">
-        <table><thead><tr><th>Marker ID</th><th>角点</th><th>有效 / 识别帧</th><th>有效率</th><th>抖动 RMS</th><th>帧间 RMS</th><th>最大偏移</th></tr></thead>
+        <table><thead><tr><th>Marker ID</th><th>有效 / 识别帧</th><th>有效率</th><th>角点抖动（px）</th><th>帧间变化（px）</th><th>最大偏移（px）</th></tr></thead>
             <tbody id="cornerRows"></tbody>
         </table>
     </div>
@@ -377,17 +377,21 @@ function renderMeasurement(state) {
     const status = m.error || (m.running ? '采样中，请保持相机和码静止' : !m.ids ? '10 s 内未识别到码'
         : valid ? '测量完成' : '同一 ID 的有效观测不足两帧');
     document.querySelector('#cornerStatus').textContent = status + ' · ' + m.frames + ' 帧 · ' + m.ids + ' 个 ID';
-    document.querySelector('#cornerNote').textContent = '原图像素（px）｜抖动和最大偏移相对各角点均值，帧间只比较相邻有效帧。有效率按全部处理帧计算。';
+    document.querySelector('#cornerNote').textContent = '每列按解码方向排列：左上 / 右上 / 右下 / 左下。抖动与帧间变化为 RMS。未变表示坐标完全相同，— 表示样本不足。';
     cornerSummary.hidden = cornerSamples.hidden = m.running || Boolean(m.error) || !m.rows.some(row => row[2]);
     const body = document.querySelector('#cornerRows');
     body.replaceChildren();
-    for (const [id, j, count, seen, total, rate, ...errors] of m.rows) {
+    const format = v => v === null ? '—' : v === 0 ? '未变' : v < .001 ? '<0.001' : v.toFixed(3);
+    for (let i = 0; i < m.rows.length; i += 4) {
+        const corners = m.rows.slice(i, i + 4);
+        const [id, , count, seen, , rate] = corners[0];
         const row = body.insertRow();
         row.insertCell().textContent = id;
-        row.insertCell().textContent = ['左上', '右上', '右下', '左下'][j];
         row.insertCell().textContent = count + ' / ' + seen;
         row.insertCell().textContent = rate + '%';
-        for (const value of errors) row.insertCell().textContent = value === null ? '—' : value.toFixed(3);
+        for (const column of [6, 7, 8]) {
+            row.insertCell().textContent = corners.map(c => format(c[column])).join(' / ');
+        }
     }
 }
 

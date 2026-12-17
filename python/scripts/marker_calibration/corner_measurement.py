@@ -4,7 +4,37 @@ from collections import Counter, defaultdict
 from threading import Lock
 import time
 
+import cv2
 import numpy as np
+
+from ..sensor_intrinsics.detection import prepare_gray8
+
+
+def refine_observations(image, observations):
+    """Check convergence from two seeds because cornerSubPix can return its input on failure."""
+    if not observations:
+        return []
+    gray = prepare_gray8(image)
+    result = []
+    for mid, pixels in observations:
+        seed = np.asarray(pixels, np.float32)
+        shortest = np.linalg.norm(seed - np.roll(seed, 1, axis=0), axis=1).min()
+        # Bound the search by the shortest projected edge to avoid nearby cells.
+        limit = min(8, int(shortest / 8))
+        refined = np.full_like(seed, np.nan)
+        for radius in dict.fromkeys((min(5, limit), limit)):
+            if radius < 2:
+                break
+            starts = np.vstack((seed, seed + np.float32([.5, -.5])))
+            a, b = np.split(cv2.cornerSubPix(gray, starts, (radius, radius), (-1, -1),
+                                            (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 40, .001)), 2)
+            converged = np.linalg.norm(a - b, axis=1) < .05
+            update = converged & np.isnan(refined[:, 0])
+            refined[update] = a[update]
+            if np.isfinite(refined).all():
+                break
+        result.append((mid, refined))
+    return result
 
 
 class CornerMeasurement:
@@ -68,7 +98,8 @@ class CornerMeasurement:
             if n >= 2:
                 data = np.asarray(samples)
                 points = data[:, 3:].reshape(n, 4, 2)
-                squared = np.sum((points - points.mean(axis=0)) ** 2, axis=2)
+                offset = points - points[0]
+                squared = np.sum((offset - offset.mean(axis=0)) ** 2, axis=2)
                 rms = np.sqrt(squared.mean(axis=0)).tolist()
                 peak = np.sqrt(squared.max(axis=0)).tolist()
                 # Never bridge a missed detection or an ambiguous ID.

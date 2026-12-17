@@ -4,11 +4,27 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from python.scripts.marker_calibration.corner_measurement import CornerMeasurement
+from python.scripts.marker_calibration.corner_measurement import CornerMeasurement, refine_observations
 from python.scripts.marker_calibration.live_tracking import LiveMarkerDetection
 
 
 class CornerMeasurementTest(unittest.TestCase):
+    def test_subpixel_motion_and_failed_refinement(self):
+        image = np.full((200, 200), 255, np.uint8)
+        image[40:160, 40:160] = 0
+        image = cv2.GaussianBlur(image, (7, 7), 1.2)
+        seed = np.array([[40, 40], [159, 40], [159, 159], [40, 159]], np.float32)
+        m = CornerMeasurement()
+        m.start()
+        for i, dx in enumerate((0, .25)):
+            shifted = cv2.warpAffine(image, np.float32([[1, 0, dx], [0, 1, 0]]), (200, 200))
+            m.record(m.started + i, refine_observations(shifted, [(7, seed)]))
+        m.record(m.started + 2, refine_observations(np.zeros_like(image), [(7, seed)]))
+        m.record(m.started + 10, [])
+        for row in m.rows:
+            self.assertEqual(row[2:5], [2, 3, 3])
+            self.assertAlmostEqual(row[7], .25, delta=.08)
+
     def test_displacement_and_gaps(self):
         m = CornerMeasurement()
         m.start()
