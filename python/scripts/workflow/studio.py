@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from ..remote import add_target_arguments, connect, load_profile
 from .config import PROJECT_ROOT
+from .daily_log import DailyLog
 
 
 COMMANDS = {
@@ -206,6 +207,7 @@ class Studio:
         self.args, self.config = args, config
         self.lock = Lock()
         self.logs = deque(maxlen=100)
+        self.daily = DailyLog(PROJECT_ROOT / "logs")
         self.process = None
         self.mode = self.url = self.exit_code = None
         self.phase = None
@@ -512,6 +514,7 @@ class Studio:
                 None,
             )
             self.logs.clear()
+            self.daily.write(mode, f"start pid={process.pid} command={command} session={session or '-'}")
             if tracking and self.recent:
                 options = {"preset": preset or profile, "marker_dictionary": marker_dictionary or ""}
                 if not marker_dictionary:
@@ -559,6 +562,11 @@ class Studio:
         with process.stdout:
             for line in process.stdout:
                 line = line.strip()
+                if not line:
+                    continue
+                self.daily.write(self.mode, line)
+                if line.startswith("PERF "):
+                    continue
                 with self.lock:
                     mode = self.mode
                     phase_prefix = f"CALIBRATION_{mode.upper()}_PHASE="
@@ -608,6 +616,7 @@ class Studio:
                             geometry_saved = True
                         self.logs.append(line)
         code = process.wait()
+        self.daily.write(self.mode, f"exit pid={process.pid} code={code}")
         with self.lock:
             mode = self.mode
             if code == 0 and self.session and (geometry_saved or (mode == "pivot" and self.phase == "solve")):
@@ -677,6 +686,7 @@ def main(argv=None):
     scope_key = hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:24]
     recent = RecentPaths(PROJECT_ROOT / "configs" / "studio.local" / f"{scope_key}.json")
     studio = Studio(args, json.loads(args.config.read_text(encoding="utf-8-sig")), recent)
+    studio.daily.write("studio", f"start target={args.ssh or 'local'} python={sys.version.split()[0]}")
     Thread(target=studio.restore_capture_resumes, daemon=True).start()
     page = Path(__file__).with_suffix(".html").read_bytes()
 
@@ -751,6 +761,7 @@ def main(argv=None):
                     self.send_error(404)
                     return
             except (ValueError, KeyError, OSError) as error:
+                studio.daily.write("studio", f"request failed {self.path.partition('?')[0]} {error}")
                 self.send(
                     409, json.dumps({"error": str(error)}).encode(), "application/json"
                 )
@@ -812,4 +823,5 @@ def main(argv=None):
                     ctypes.windll.kernel32.SetConsoleCtrlHandler(console_handler, False)
                 for signum, handler in previous_signals.items():
                     signal.signal(signum, handler)
+                studio.daily.write("studio", "exit")
     return 0

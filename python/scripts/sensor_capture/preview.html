@@ -561,7 +561,10 @@ function renderPreviews(state) {
             const stream = {panel, image, waiting, dispose: null, pending: false, shown: [], generation: 0};
             image.addEventListener('load', () => {
                 stream.pending = false;
-                if (!document.hidden && !image.hidden) stream.shown.push(performance.now());
+                if (!document.hidden && !image.hidden) {
+                    stream.shown.push(performance.now());
+                    if (stream.shown.length > 90) stream.shown.shift();
+                }
                 if (stream.dispose || typeof mountImageZoom !== 'function') return;
                 try {
                     stream.dispose = mountImageZoom(image, image);
@@ -662,10 +665,21 @@ function renderDevices(devices) {
         container.append(row);
     }
 }
+function displayRate(stream) {
+    if (!stream || !stream.active) return null;
+    const now = performance.now();
+    stream.shown = stream.shown.filter(stamp => stamp >= now - 2000);
+    const shown = stream.shown;
+    if (shown.length < 2) return 0;
+    return (shown.length - 1) * 1000 / Math.max(1, shown.at(-1) - shown[0]);
+}
 async function refresh() {
     if (done) return;
     try {
-        const response = await fetch('/status', {cache: 'no-store', signal: AbortSignal.timeout(3000)});
+        const rate = displayRate([...cameraImages.values()].find(stream => stream.active));
+        const display = document.hidden ? 'hidden' : rate == null ? 'idle' : String(Math.round(rate));
+        const response = await fetch('/status', {cache: 'no-store', signal: AbortSignal.timeout(3000),
+            headers: {'X-Display-FPS': display}});
         if (!response.ok) throw new Error('HTTP ' + response.status);
         const state = await response.json();
         settingRemote = Boolean(state.settings_pending);
@@ -763,11 +777,7 @@ async function refresh() {
         previewTiming.hidden = !timing || !state.has_frame;
         if (!previewTiming.hidden) {
             const stream = cameraImages.get(state.cameras[0]);
-            const now = performance.now();
-            if (stream) stream.shown = stream.shown.filter(stamp => stamp >= now - 2000);
-            const shown = stream?.shown || [];
-            const displayed = shown.length > 1 && shown.at(-1) > shown[0]
-                ? (shown.length - 1) * 1000 / (shown.at(-1) - shown[0]) : null;
+            const displayed = displayRate(stream);
             const metric = (value, unit) => value == null ? '—' : value.toFixed(1) + ' ' + unit;
             const readings = [
                 '取帧频率 ' + metric(timing.acquisition_fps, 'fps'),

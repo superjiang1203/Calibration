@@ -1087,6 +1087,7 @@ def main():
     processed = 0
     last_sequence = -1
     frame_times = deque(maxlen=30)
+    next_report = time.monotonic() + 5
     try:
         while not stop.is_set():
             with lock:
@@ -1123,6 +1124,10 @@ def main():
                 fps,
                 imu_state.snapshot(),
             )
+            if time.monotonic() >= next_report:
+                print(f"PERF imu_preview process_fps={fps:.1f} "
+                      f"frame_age_ms={(time.monotonic()-captured)*1000:.1f} ids={sorted(observed)}", flush=True)
+                next_report = time.monotonic() + 5
             state["state"] = "tracking" if state["pose_found"] else "searching_markers"
             state["camera_epoch"] = camera_epoch
             if state["pose_found"]:

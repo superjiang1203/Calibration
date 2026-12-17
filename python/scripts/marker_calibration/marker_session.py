@@ -693,6 +693,7 @@ def _capture_session(config, session, camera, resume, view):
                     change_group(key)
                 time.sleep(0.05)
                 continue
+            read_started = time.monotonic()
             images, timestamps, _ = read_sources(adapters, 1000)
             if 'marker_camera' not in images:
                 if time.monotonic() - last_frame > 15:
@@ -750,7 +751,9 @@ def _capture_session(config, session, camera, resume, view):
             for i, line in enumerate(lines):
                 cv2.putText(preview, line, (15, 28 + 28 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
             view.show(title, preview)
+            processed = time.monotonic()
             key = view.key()
+            view.record_frame(read_started, last_frame, processed)
             apply_capture_split()
             if key in (27, ord('q'), ord('Q')):
                 break
@@ -761,9 +764,11 @@ def _capture_session(config, session, camera, resume, view):
                 change_group(key)
                 continue
             if key in (32, ord('c'), ord('C')):
+                save_started = time.monotonic()
                 allowed = config['marker']['ids']
                 # Decode the original once on shutter to retain small IDs lost in the preview.
                 full_corners, _ = detect_gray(detection_gray(image), detector)
+                decoded = time.monotonic()
                 if groups:
                     try:
                         record = groups.measure(image, full_corners)
@@ -811,7 +816,9 @@ def _capture_session(config, session, camera, resume, view):
                         write_factory_intrinsics(factory, session_camera_path)
                     else:
                         shutil.copyfile(config['camera_parameters'], session_camera_path)
+                writing = time.monotonic()
                 write_image(session / relative, image)
+                written = time.monotonic()
                 frame_number += 1
                 paths.append(relative)
                 seen.update(record['ids'])
@@ -830,6 +837,11 @@ def _capture_session(config, session, camera, resume, view):
                     view.group_status = groups.status()
                     metadata['capture_complete'] = view.group_status['complete']
                 write_json(session / 'capture_metadata.json', metadata)
+                saved = time.monotonic()
+                print(f"PERF save image={relative} total_ms={(saved-save_started)*1000:.1f} "
+                      f"decode_ms={(decoded-save_started)*1000:.1f} checks_ms={(writing-decoded)*1000:.1f} "
+                      f"png_write_ms={(written-writing)*1000:.1f} metadata_ms={(saved-written)*1000:.1f} "
+                      f"exposure_us={record.get('exposure_us')} gain_db={record.get('gain_db')}", flush=True)
                 split_counts[record['split']] += 1
                 if pivot:
                     view.capture_split = dict(view.capture_split, train_images=split_counts['train'],

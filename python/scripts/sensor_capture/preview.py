@@ -41,6 +41,8 @@ class CaptureView:
         self.published = 0.0
         self.next_preview = 0.0
         self.preview_timing = None
+        self.browser_rate = (0., "unknown")
+        self.reset_rates()
         self.imu_alignment = None
         self.save = Event()
         self.video_requested = Event()
@@ -95,6 +97,56 @@ class CaptureView:
                 self._requested_capture_split = None
             return requested
 
+    def reset_rates(self):
+        self.rate_start = None
+        self.frame_count = self.jpeg_count = 0
+        self.read_total = self.processing_total = self.jpeg_total = self.worst_frame = 0.
+        self.last_publication = self.published
+
+    def record_frame(self, started, received, processed):
+        """Summarize the loop without disk I/O or per-frame console traffic."""
+        if not self.web:
+            return
+        now = time.monotonic()
+        if self.rate_start is None:
+            self.rate_start = self.last_processed = started
+        self.worst_frame = max(self.worst_frame, now - self.last_processed)
+        self.last_processed = now
+        self.frame_count += 1
+        self.read_total += received - started
+        self.processing_total += processed - received
+        if self.published != self.last_publication:
+            self.last_publication = self.published
+            self.jpeg_count += 1
+            self.jpeg_total += self.jpeg_seconds
+        elapsed = now - self.rate_start
+        if elapsed >= 5:
+            self.report_rates()
+            self.rate_start = now
+
+    def report_rates(self):
+        if not self.frame_count:
+            return
+        elapsed = self.last_processed - self.rate_start
+        browser_time, browser = self.browser_rate
+        if self.last_processed - browser_time > 3:
+            browser = "unknown"
+        timing = self.preview_timing or {}
+        def rate(count):
+            return f"{count / elapsed:.1f}" if elapsed >= .5 else "unknown"
+
+        acquisition = timing.get("acquisition_fps")
+        read_rate = rate(self.frame_count) if acquisition is None else f"{acquisition:.1f}"
+        print(f"PERF preview window_s={elapsed:.2f} frames={self.frame_count} "
+              f"read_fps={read_rate} process_fps={rate(self.frame_count)} "
+              f"publish_fps={rate(self.jpeg_count)} browser_fps={browser} "
+              f"read_wait_ms={1000 * self.read_total / self.frame_count:.1f} "
+              f"process_ms={1000 * self.processing_total / self.frame_count:.1f} "
+              f"jpeg_ms={1000 * self.jpeg_total / max(1, self.jpeg_count):.1f} "
+              f"max_gap_ms={1000 * self.worst_frame:.1f} skipped={timing.get('skipped_frames') or 0}",
+              flush=True)
+        self.reset_rates()
+
     def log(self, message):
         with self.lock:
             self.logs.append({"time": time.time(), "message": message})
@@ -137,6 +189,9 @@ class CaptureView:
                         samples = measurement.samples.copy() if not measurement.running and not measurement.error else []
                     content, kind = json.dumps(samples).encode(), "application/json"
                 elif self.path == "/status":
+                    rate = self.headers.get("X-Display-FPS")
+                    if rate in ("hidden", "idle") or (rate and rate.isascii() and rate.isdigit() and len(rate) <= 4):
+                        view.browser_rate = (time.monotonic(), rate)
                     with view.lock:
                         status = dict(
                             state=view.state,
@@ -362,6 +417,7 @@ class CaptureView:
                     f"相机连接失败（{time.monotonic() - started:.2f} 秒）：{error}"
                 )
         elif action == "/disconnect" and adapters:
+            self.report_rates()
             self.state = "disconnecting"
             self.save.clear()
             with self.lock:
@@ -395,6 +451,7 @@ class CaptureView:
         if action == "/settings":
             self.complete_setting(payload, adapters)
             return bool(adapters)
+        self.report_rates()
         selected = (payload or {}).get("device")
         for key, sensors in groups.items():
             if selected is not None and key != selected:
@@ -476,8 +533,13 @@ class CaptureView:
             except Exception as error:
                 self.log(f"读取曝光和增益失败：{error}")
         self.controls = controls
+        for name, settings in controls.items():
+            values = " ".join(f"{field}={spec['cur']}" for field, spec in settings.items()
+                              if isinstance(spec, dict) and 'cur' in spec)
+            print(f"PERF camera {name} {values}", flush=True)
 
     def __exit__(self, *_args):
+        self.report_rates()
         if self.server is not None:
             self.server.shutdown()
             self.server.server_close()
@@ -631,6 +693,7 @@ class CaptureView:
                         tip_frame = (None, state, distance)
                 with self.lock:
                     self.frames, self.published = frames, now
+                    self.jpeg_seconds = time.monotonic() - now
                     self.tip_roi_frame = tip_frame
                 if first_preview:
                     self.log("已收到首张预览图")

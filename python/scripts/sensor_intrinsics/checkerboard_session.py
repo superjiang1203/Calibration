@@ -132,6 +132,7 @@ def _capture_session(config, session_path, view):
                 time.sleep(0.05)
                 continue
             acquisition_fps = None
+            read_started = time.monotonic()
             if threaded_preview:
                 adapter, group = adapters[0]
                 if reader is None:
@@ -266,7 +267,10 @@ def _capture_session(config, session_path, view):
                     text = f"{label}: {'found' if found else 'not found'} / {len(metadata['images'][label])} saved ({split_name})"
                     cv2.putText(preview, text, (15, 30), cv2.FONT_HERSHEY_SIMPLEX, .65, (180, 180, 180), 2)
                 view.show(name, preview)
+            processed = time.monotonic()
             key = view.key()
+            if images:
+                view.record_frame(read_started, received, processed)
             apply_capture_split()
             if key in (27, ord('q'), ord('Q')):
                 break
@@ -278,6 +282,7 @@ def _capture_session(config, session_path, view):
             if time.monotonic() - last_saved < settings.get('min_interval_seconds', 1.0):
                 print('Nothing saved: move the board to a different pose before saving again')
                 continue
+            save_started = time.monotonic()
             names = {}
             for label in labels:
                 if label not in images:
@@ -286,6 +291,7 @@ def _capture_session(config, session_path, view):
                 write_image(session / name, images[label])
                 metadata['images'][label].append(name)
                 names[label] = name
+            written = time.monotonic()
             capture = {'images': names, 'detection_found': detected,
                        'timestamp_basis': 'sensor_exposure' if synchronized else 'host_receive_or_device_mixed',
                        'timestamps_us': {label: timestamps[label] for label in names}}
@@ -308,6 +314,8 @@ def _capture_session(config, session_path, view):
                 if synchronized:
                     metadata.update(adapter.sdk_pair_metadata())
             write_json(session / 'capture_metadata.json', metadata)
+            print(f"PERF save images={len(names)} total_ms={(time.monotonic()-save_started)*1000:.1f} "
+                  f"png_write_ms={(written-save_started)*1000:.1f}", flush=True)
             if not saved_batches:
                 print(f'Capture session: {session}', flush=True)
             saved_batches += 1
