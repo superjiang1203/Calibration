@@ -1,6 +1,6 @@
 """Subpixel ArUco grid fit for the full-resolution Galaxy monochrome stream.
 
-Each measured transition is displaced toward black by clipping and blur.
+Clipping and blur can displace the measured black/white transitions.
 Opposite polarities of the printed internal grid separate this displacement
 from the eight parameters of a planar homography. No metric side is assumed.
 """
@@ -19,7 +19,7 @@ _SCAN = np.linspace(-1., 1., 25)
 def optical_sigma(profile):
     """Equivalent in-focus diffraction + pixel aperture width, in sensor pixels."""
     if (not isinstance(profile, dict) or profile.get('method') != 'aruco_grid_v1'
-            or profile.get('lens') != 'HN-P-1224-20M-C 1/1'):
+            or profile.get('lens') not in ('HN-P-1224-20M-C1.1/1', 'HN-P-1224-20M-C 1/1')):
         raise ValueError('Unsupported marker optical profile')
     for key, low, high in [('f_number', 2.4, 16), ('wavelength_nm', 380, 1000), ('pixel_pitch_um', 1, 20)]:
         value = profile.get(key)

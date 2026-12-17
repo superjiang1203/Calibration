@@ -108,6 +108,14 @@ def marker_pose_consensus(corners, geometry, camera, seed=None):
         alternate = refine(planar)
         if alternate is not None and (best is None or alternate[0] > best[0]):
             best = alternate
+    # Before dropping to the two-face minimum, check whether RANSAC's
+    # pointwise cutoff biased the pose toward just those two faces. A joint
+    # refit must reduce total squared error AND pass all three per-ID gates.
+    if best is not None and len(ids) == 3 and best[0][0] == 2:
+        joint = refine([(best[1], np.arange(len(points)))])
+        if (joint is not None and joint[0][0] == len(ids)
+                and sum(e**2 for e in joint[2].values()) < sum(e**2 for e in best[2].values())):
+            best = joint
     return None if best is None else (best[1], best[2])
 
 

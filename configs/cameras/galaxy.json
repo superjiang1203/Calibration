@@ -9,7 +9,7 @@
   "gain": 5.0,
   "marker_optics": {
     "method": "aruco_grid_v1",
-    "lens": "HN-P-1224-20M-C 1/1",
+    "lens": "HN-P-1224-20M-C1.1/1",
     "f_number": 8.0,
     "pixel_pitch_um": 2.74,
     "wavelength_nm": 550

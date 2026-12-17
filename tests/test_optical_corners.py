@@ -3,12 +3,13 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 import yaml
 
-from python.scripts.marker_calibration import marker_io
+from python.scripts.marker_calibration import geometry, marker_io
 from python.scripts.marker_calibration.optical_corners import optical_sigma, refine_grid, session_optics
 from python.scripts.marker_calibration.validation import load_geometries
 
@@ -54,6 +55,28 @@ class OpticalCornerTests(unittest.TestCase):
         for sensor in ({"sensor_type": "vcamera"}, {"sensor_type": "galaxy",
                         "capture_metadata": {"features": {"binning_horizontal": 2}}}):
             self.assertIsNone(session_optics(self.sensor, self.family, {"sensors": [sensor]}))
+
+    def test_joint_pose_before_removing_third_face(self):
+        square = np.array([[-7., -7., 0.], [7., -7., 0.], [7., 7., 0.], [-7., 7., 0.]])
+        points = {i: square @ cv2.Rodrigues(np.array([0., .7 * i, 0.]))[0].T
+                  + [17. * i, 0., -6. * abs(i)] for i in (-1, 0, 1)}
+        camera = dict(matrix=np.array([[4400., 0., 2240.], [0., 4400., 2240.], [0., 0., 1.]]),
+                      distortion=np.zeros(5))
+        r, t = np.array([.05, .15, .1]), np.array([5., 6., 540.])
+        pose = geometry.matrix_pose(r, t)
+        for shift, recover in ((.7, True), (8., False)):
+            with self.subTest(shift=shift):
+                pixels = {i: geometry.project(p, pose, camera) for i, p in points.items()}
+                pixels[1][:, 0] += shift
+                # Fix the inlier proposal so OpenCV versions exercise the same case.
+                proposal = (True, r, t, np.arange(8).reshape(-1, 1))
+                with patch.object(cv2, "solvePnPRansac", return_value=proposal), \
+                        patch.object(cv2, "solvePnPGeneric", return_value=(0, (), (), None)):
+                    fitted, rms = geometry.marker_pose_consensus(pixels, points, camera)
+                self.assertEqual(max(rms.values()) < .5, recover)
+                for i in points:
+                    diff = geometry.project(points[i], fitted, camera) - pixels[i]
+                    self.assertAlmostEqual(rms[i], np.sqrt(np.mean(np.sum(diff**2, axis=1))))
 
     def test_geometry_round_trip(self):
         with TemporaryDirectory() as directory:
