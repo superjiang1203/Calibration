@@ -257,19 +257,9 @@ class CaptureView:
                     self.end_headers()
                     return
                 if self.path == "/tracking/measure":
-                    try:
-                        size = int(self.headers.get("Content-Length", "0"))
-                        if not 0 < size <= 4096:
-                            raise ValueError
-                        path = json.loads(self.rfile.read(size))["intrinsics"]
-                        if not isinstance(path, str):
-                            raise ValueError
-                    except (ValueError, KeyError, TypeError):
-                        self.send_error(400)
-                        return
                     with view.lock:
                         if (not view.corner_measurement or not view.tracking_enabled or view.connection_pending
-                                or not view.can_save() or not view.corner_measurement.start(path)):
+                                or not view.can_save() or not view.corner_measurement.start()):
                             self.send_error(409)
                             return
                     self.send_response(204)

@@ -6,7 +6,6 @@ import yaml
 
 from ..imu_calibration.alignment import load_mount
 from ..imu_calibration.attitude import ImuState
-from .corner_measurement import sdk_camera
 from .marker_io import create_detector, load_camera, preview_gray, rescale_corners
 from ..sensor_intrinsics.detection import prepare_gray8
 from .navigation_tracking import NavigationTracking
@@ -18,6 +17,17 @@ from .tip_roi import make_tip_roi
 DIRECT_DICTIONARIES = ("DICT_APRILTAG_36h11", "DICT_ARUCO_ORIGINAL") + tuple(
     f"DICT_{bits}X{bits}_{size}" for bits in range(4, 8) for size in (50, 100, 250, 1000)
 )
+
+
+def sdk_camera(adapter):
+    factory = adapter.metadata().get("sdk_intrinsics")
+    if not factory:
+        raise ValueError("Vcamera SDK 未提供 RGB 内参。")
+    return {
+        "matrix": np.asarray(factory["camera_matrix"], np.float64),
+        "distortion": np.asarray(factory["distortion_coefficients"], np.float64),
+        "image_size": factory["image_size"],
+    }
 
 
 class LiveMarkerDetection:
@@ -90,7 +100,6 @@ class LiveTracking:
         k, d = self.camera["matrix"], self.camera["distortion"]
         observations, fit = self.tracker.track(detection_image, k, d)
         self.observations = observations
-        self.projections = {}
         measured = dict(observations)
         scale = np.asarray(display.shape[1::-1]) / np.asarray(image.shape[1::-1])
         tip_pose = None
@@ -114,9 +123,7 @@ class LiveTracking:
                 projected = project(self.points[mid])
                 rms = np.sqrt(np.mean(np.sum((projected - pixels)**2, axis=1)))
                 residuals.append(rms)
-                if np.all((self.points[mid] @ rotation.T + t.ravel())[:, 2] > 0):
-                    self.projections[mid] = projected
-                if rms <= 3 and mid in self.projections:
+                if rms <= 3 and np.all((self.points[mid] @ rotation.T + t.ravel())[:, 2] > 0):
                     accepted.append(mid)
                     polygon = np.rint(projected * scale).astype(np.int32)
                     cv2.polylines(display, [polygon], True, (50, 230, 80), 2, cv2.LINE_AA)
