@@ -692,8 +692,8 @@ async function refresh() {
             const training = split.split === 'train';
             trainSplit.setAttribute('aria-pressed', String(training));
             validationSplit.setAttribute('aria-pressed', String(!training));
-            trainSplit.disabled = training || Boolean(splitTarget);
-            validationSplit.disabled = !training || Boolean(splitTarget);
+            trainSplit.disabled = state.saving || training || Boolean(splitTarget);
+            validationSplit.disabled = state.saving || !training || Boolean(splitTarget);
             const train = split.minimum_train_images ? `${split.train_images}/${split.minimum_train_images}` : split.train_images;
             const validation = split.minimum_validation_images
                 ? `${split.validation_images}/${split.minimum_validation_images}` : split.validation_images;
@@ -704,8 +704,8 @@ async function refresh() {
         const group = state.group;
         previousGroup.hidden = nextGroup.hidden = !group;
         pause.hidden = !state.can_pause;
-        previousGroup.disabled = !group?.can_previous;
-        nextGroup.disabled = !group?.can_advance;
+        previousGroup.disabled = state.saving || !group?.can_previous;
+        nextGroup.disabled = state.saving || !group?.can_advance;
         pause.disabled = pausing;
         nextGroup.querySelector('span').textContent = group?.next_supplement ? '新开补拍组' : '下一组';
         video.hidden = !state.video_enabled;
@@ -726,9 +726,9 @@ async function refresh() {
         finish.textContent = group ? '结束采集并标定' : state.title?.startsWith('几何验证') ? '结束采集并验证' : '结束采集';
         groupStatus.hidden = !state.group;
         const shot = state.marker_save_feedback;
-        markerSaveFeedback.hidden = !shot;
-        markerSaveFeedback.textContent = shot?.message || '';
-        markerSaveFeedback.dataset.saved = shot ? String(shot.saved) : '';
+        markerSaveFeedback.hidden = !shot && !state.saving;
+        markerSaveFeedback.textContent = state.saving ? '正在检查并保存原图…' : shot?.message || '';
+        markerSaveFeedback.dataset.saved = !state.saving && shot ? String(shot.saved) : '';
         renderRodProgress(group, split?.split === 'test');
         if (group && !group.targets?.length) {
             const pools = group.pair_candidates?.length ? group.pair_candidates : [group.planned_ids || []];

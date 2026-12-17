@@ -5,13 +5,16 @@ from __future__ import annotations
 import json
 import shutil
 import time
-from collections import Counter
+from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from itertools import combinations
 
 import cv2
 import numpy as np
 
-from ..sensor_capture.sources import open_sources, read_sources
+from ..sensor_capture.sources import open_sources
+from ..sensor_capture.preview_frames import PreviewFrames, update_rate
 from ..session_storage import sensor_image_directories, utc_now_iso, write_image, write_json
 from ..sensor_capture.preview import CaptureView
 from .geometry import MIN_EXPORT_MARKER_IMAGES
@@ -474,6 +477,7 @@ def _capture_session(config, session, camera, resume, view):
     pivot = capture_type == 'marker_pivot'
     validation = capture_type == 'marker_validation'
     view.pausable = pivot or bool(config['marker'].get('checkerboard'))
+    view.background_save = True
     sensor = dict(config['sensor'], label='marker_camera')
     directories = sensor_image_directories([sensor])
     directory = directories['marker_camera']
@@ -673,12 +677,129 @@ def _capture_session(config, session, camera, resume, view):
                 adapter.close()
             raise
 
+    reader = pending = None
+    writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix='marker-save')
+    save_detector = create_detector(config['marker']['dictionary'], preview=True)
+    arrivals = deque()
+
+    def prepare_shot(image, preview_ids, duplicates, received, stamp, imu_sample, save_started):
+        allowed = config['marker']['ids']
+        # Pivot needs only an ID count. Geometry still needs original-pixel rays,
+        # and small or ambiguous codes require an independent full-frame decode.
+        visible = sorted(mid for mid in preview_ids if allowed is None or mid in allowed)
+        reuse = pivot and not groups and not duplicates and len(visible) >= 2
+        if not reuse:
+            full_corners, _ = detect_gray(detection_gray(image), save_detector)
+            visible = sorted(mid for mid in full_corners if allowed is None or mid in allowed)
+        decoded = time.monotonic()
+        if groups:
+            record = groups.measure(image, full_corners)
+        elif validation:
+            rods = {ref: sorted(set(ids) & full_corners.keys())
+                    for ref, ids in config['validation_ids'].items()}
+            accepted = [ref for ref, ids in rods.items() if len(ids) >= 2]
+            if not accepted:
+                raise ValueError('请让同一支导航棒至少两个码清晰可见。')
+            record = {'ids': sorted(mid for ref in accepted for mid in rods[ref]),
+                      'target_references': accepted, 'ids_source': 'full_resolution'}
+        else:
+            if pivot and len(visible) < 2 and imu_sample is None:
+                raise ValueError('原图中至少需要两个靶标码。')
+            record = {'ids': visible, 'ids_source': 'preview' if reuse else 'full_resolution'}
+        if imu_sample is not None:
+            record['imu_tilt'] = imu_sample
+        record.update(split=metadata['capture_split'], frame_host_timestamp_us=stamp,
+                      elapsed_s=received - started)
+        features = metadata['sensors'][0]['capture_metadata'].get('features', {})
+        for key in ('exposure_us', 'gain_db'):
+            if features.get(key) is not None:
+                record[key] = features[key]
+        number = frame_number
+        relative = f'{directory}/{number:04d}.png'
+        while (session / relative).exists():
+            number += 1
+            relative = f'{directory}/{number:04d}.png'
+        if not session_camera_path.is_file():
+            session.mkdir(parents=True, exist_ok=True)
+            if use_factory:
+                from ..sensor_capture.vcamera import write_factory_intrinsics
+
+                write_factory_intrinsics(factory, session_camera_path)
+            else:
+                shutil.copyfile(config['camera_parameters'], session_camera_path)
+        writing = time.monotonic()
+        write_image(session / relative, image)
+        written = time.monotonic()
+        record['image'] = relative
+        # Stage a new manifest. Only the main loop publishes committed state.
+        updated = dict(metadata, saved_views=[*metadata['saved_views'], record],
+                       images={'marker_camera': [*paths, relative]}, calibration_complete=False)
+        updated.pop('geometry_result', None)
+        updated.pop('geometry_results', None)
+        status = None
+        if groups:
+            candidate = copy(groups)
+            candidate.metadata = updated
+            status = candidate.status()
+            updated['capture_complete'] = status['complete']
+        write_json(session / 'capture_metadata.json', updated)
+        saved = time.monotonic()
+        print(f"PERF save image={relative} ids_source={record['ids_source']} total_ms={(saved-save_started)*1000:.1f} "
+              f"decode_ms={(decoded-save_started)*1000:.1f} checks_ms={(writing-decoded)*1000:.1f} "
+              f"png_write_ms={(written-writing)*1000:.1f} metadata_ms={(saved-written)*1000:.1f} "
+              f"exposure_us={record.get('exposure_us')} gain_db={record.get('gain_db')}", flush=True)
+        return updated, status, record, number + 1
+
+    def finish_shot():
+        nonlocal pending, paths, frame_number
+        if pending is None:
+            return
+        job, pending = pending, None
+        try:
+            updated, status, record, frame_number = job.result()
+        except (ValueError, OSError, cv2.error) as error:
+            message = f'未保存当前帧。{error}'
+            view.marker_save_feedback = {'saved': False, 'message': message}
+            view.log(message)
+            return
+        finally:
+            view.saving = False
+        metadata.update(updated)
+        paths = metadata['images']['marker_camera']
+        relative = record['image']
+        seen.update(record['ids'])
+        if groups:
+            view.group_status = status
+        if rejection := record.get('imu_tilt', {}).get('rejection'):
+            view.log(f'IMU sample excluded from assisted fitting: {rejection}')
+        split_counts[record['split']] += 1
+        if pivot:
+            view.capture_split = dict(view.capture_split, train_images=split_counts['train'],
+                                      validation_images=split_counts['test'])
+        if len(paths) == 1:
+            print(f'Capture session: {session}', flush=True)
+        if groups or pivot or validation:
+            message = f'已保存 {relative}'
+            if 'target_references' in record:
+                message += f'，计入参考码为 {record["target_references"]} 的导航棒。'
+            view.marker_save_feedback = {'saved': True, 'message': message}
+        view.log(f'Saved {relative}: IDs={record["ids"]}; group={record["split"]}; counts={dict(sorted(seen.items()))}')
+        if groups and record['split'] == 'train':
+            status = view.group_status
+            if status['complete']:
+                view.log('Coverage complete. Finish capture to calibrate.')
+            elif status['ready']:
+                view.log(f'Group ready. Capture more views or start the next group. Missing IDs: {status["missing"]}')
+
     try:
         view.open_window(title, 1100, 1000)
         started = time.monotonic()
         last_frame = started
         while True:
-            apply_capture_split()
+            if pending is not None and (pending.done() or view.pause.is_set() or view.finish.is_set()):
+                finish_shot()
+            if pending is None:
+                apply_capture_split()
             if view.pausable and view.pause.is_set():
                 metadata['capture_paused'] = True
                 config['_capture_paused'] = True
@@ -687,25 +808,37 @@ def _capture_session(config, session, camera, resume, view):
                 break
             if view.finish.is_set():
                 break
-            if not view.prepare(adapters, open_camera):
+            if reader is not None and pending is None and not view.requests.empty():
+                reader.close()
+                reader = None
+                view.report_rates()
+            if reader is None and not view.prepare(adapters, open_camera):
                 last_frame = time.monotonic()
                 if groups and view.web and (key := view.key()) in (ord('n'), ord('p')):
                     change_group(key)
                 time.sleep(0.05)
                 continue
+            if reader is None:
+                # Settings and SDK metadata calls must never race the reader.
+                metadata['sensors'][0]['capture_metadata'] = adapters[0][0].metadata()
+                reader = PreviewFrames(adapters[0][0], 1000)
+                sequence = skipped = 0
+                arrivals.clear()
+                last_frame = time.monotonic()
             read_started = time.monotonic()
-            images, timestamps, _ = read_sources(adapters, 1000)
-            if 'marker_camera' not in images:
+            frame = reader.take(sequence)
+            if frame is None:
                 if time.monotonic() - last_frame > 15:
                     raise RuntimeError('Camera returned no frames for 15 seconds')
-                if view.key() in (27, ord('q'), ord('Q')):
-                    break
                 continue
+            current, image, received, acquisition_fps = frame
+            skipped += current - sequence - 1
+            sequence = current
             last_frame = time.monotonic()
-            image = images['marker_camera']
             if [image.shape[1], image.shape[0]] != camera['image_size']:
                 raise ValueError('Live image dimensions do not match camera calibration')
             preview, corners, duplicates = live_preview(image, detector, label_state=label_state)
+            detected = time.monotonic()
             lines = [f'SPACE: save   Q/ESC: finish   Saved: {len(paths)}']
             if pivot:
                 lines.append(f'T: calibration   V: validation   Current: {metadata["capture_split"]}')
@@ -752,117 +885,41 @@ def _capture_session(config, session, camera, resume, view):
                 cv2.putText(preview, line, (15, 28 + 28 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
             view.show(title, preview)
             processed = time.monotonic()
+            view.preview_timing = dict(acquisition_fps=acquisition_fps,
+                                       processing_fps=update_rate(arrivals, processed),
+                                       tracking_ms=(detected - last_frame) * 1000,
+                                       processing_ms=(processed - received) * 1000,
+                                       skipped_frames=skipped)
             key = view.key()
             view.record_frame(read_started, last_frame, processed)
-            apply_capture_split()
+            if pending is None:
+                apply_capture_split()
             if key in (27, ord('q'), ord('Q')):
                 break
             if view.pausable and key in (ord('s'), ord('S')):
                 view.pause.set()
                 continue
             if groups and key in (ord('n'), ord('N'), ord('p'), ord('P')):
+                finish_shot()
                 change_group(key)
                 continue
-            if key in (32, ord('c'), ord('C')):
+            if key in (32, ord('c'), ord('C')) and pending is None:
                 save_started = time.monotonic()
-                allowed = config['marker']['ids']
-                # Decode the original once on shutter to retain small IDs lost in the preview.
-                full_corners, _ = detect_gray(detection_gray(image), detector)
-                decoded = time.monotonic()
-                if groups:
-                    try:
-                        record = groups.measure(image, full_corners)
-                    except (ValueError, cv2.error) as error:
-                        message = f'未保存当前帧。{error}'
-                        view.marker_save_feedback = {'saved': False, 'message': message}
-                        view.log(message)
-                        continue
-                elif validation:
-                    rods = {ref: sorted(set(ids) & full_corners.keys())
-                            for ref, ids in config['validation_ids'].items()}
-                    accepted = [ref for ref, ids in rods.items() if len(ids) >= 2]
-                    if not accepted:
-                        message = '未保存。请让同一支导航棒至少两个码清晰可见。'
-                        view.marker_save_feedback = {'saved': False, 'message': message}
-                        view.log(message)
-                        continue
-                    record = {'ids': sorted(mid for ref in accepted for mid in rods[ref]),
-                              'target_references': accepted, 'ids_source': 'full_resolution'}
-                else:
-                    visible = sorted(mid for mid in full_corners if allowed is None or mid in allowed)
-                    if pivot and len(visible) < 2 and 'pivot_imu_capture' not in config:
-                        message = '未保存当前帧。原图中至少需要两个靶标码。'
-                        view.marker_save_feedback = {'saved': False, 'message': message}
-                        view.log(message)
-                        continue
-                    record = {'ids': visible, 'ids_source': 'full_resolution'}
-                record['split'] = metadata['capture_split']
-                imu_capture = config.get('pivot_imu_capture')
-                if imu_capture is not None:
-                    record['imu_tilt'] = imu_capture(timestamps['marker_camera'])
-                    if rejection := record['imu_tilt'].get('rejection'):
-                        view.log(f'IMU sample excluded from assisted fitting: {rejection}')
-                if not validation and not groups and len(visible) < 2:
-                    print('Warning: fewer than two target IDs; saving raw image for offline detection. Show multiple faces for co-visibility.', flush=True)
-                relative = f'{directory}/{frame_number:04d}.png'
-                while (session / relative).exists():
-                    frame_number += 1
-                    relative = f'{directory}/{frame_number:04d}.png'
-                if not session_camera_path.is_file():
-                    session.mkdir(parents=True, exist_ok=True)
-                    if use_factory:
-                        from ..sensor_capture.vcamera import write_factory_intrinsics
-
-                        write_factory_intrinsics(factory, session_camera_path)
-                    else:
-                        shutil.copyfile(config['camera_parameters'], session_camera_path)
-                writing = time.monotonic()
-                write_image(session / relative, image)
-                written = time.monotonic()
-                frame_number += 1
-                paths.append(relative)
-                seen.update(record['ids'])
-                current = adapters[0][0].metadata()
-                metadata['sensors'][0]['capture_metadata'] = current
-                features = current.get('features', {})
-                for key in ('exposure_us', 'gain_db'):
-                    if features.get(key) is not None:
-                        record[key] = features[key]
-                metadata['saved_views'].append(dict(record, image=relative, elapsed_s=time.monotonic() - started,
-                                                    frame_host_timestamp_us=timestamps['marker_camera']))
-                metadata['calibration_complete'] = False
-                metadata.pop('geometry_result', None)
-                metadata.pop('geometry_results', None)
-                if groups:
-                    view.group_status = groups.status()
-                    metadata['capture_complete'] = view.group_status['complete']
-                write_json(session / 'capture_metadata.json', metadata)
-                saved = time.monotonic()
-                print(f"PERF save image={relative} total_ms={(saved-save_started)*1000:.1f} "
-                      f"decode_ms={(decoded-save_started)*1000:.1f} checks_ms={(writing-decoded)*1000:.1f} "
-                      f"png_write_ms={(written-writing)*1000:.1f} metadata_ms={(saved-written)*1000:.1f} "
-                      f"exposure_us={record.get('exposure_us')} gain_db={record.get('gain_db')}", flush=True)
-                split_counts[record['split']] += 1
-                if pivot:
-                    view.capture_split = dict(view.capture_split, train_images=split_counts['train'],
-                                              validation_images=split_counts['test'])
-                if len(paths) == 1:
-                    print(f'Capture session: {session}', flush=True)
-                if groups or pivot or validation:
-                    message = f'已保存 {relative}'
-                    if 'target_references' in record:
-                        message += f'，计入参考码为 {record["target_references"]} 的导航棒。'
-                    view.marker_save_feedback = {'saved': True, 'message': message}
-                view.log(f'Saved {relative}: IDs={record["ids"]}; group={record["split"]}; counts={dict(sorted(seen.items()))}')
-                if groups and record['split'] == 'train':
-                    status = view.group_status
-                    if status['complete']:
-                        view.log('Coverage complete. Finish capture to calibrate.')
-                    elif status['ready']:
-                        view.log(f'Group ready. Capture more views or start the next group. Missing IDs: {status["missing"]}')
+                stamp = int(received * 1e6)
+                imu = config.get('pivot_imu_capture')
+                sample = imu(stamp) if imu is not None else None
+                view.saving = True
+                pending = writer.submit(prepare_shot, image.copy(), tuple(corners), tuple(duplicates),
+                                        received, stamp, sample, save_started)
     finally:
-        for adapter, _ in reversed(adapters):
-            adapter.close()
+        try:
+            finish_shot()
+        finally:
+            writer.shutdown(wait=True)
+            if reader is not None:
+                reader.close()
+            for adapter, _ in reversed(adapters):
+                adapter.close()
     if paths and pivot and not metadata.get('capture_paused'):
         metadata['capture_complete'] = True
         write_json(session / 'capture_metadata.json', metadata)

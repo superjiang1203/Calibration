@@ -45,6 +45,8 @@ class CaptureView:
         self.reset_rates()
         self.imu_alignment = None
         self.save = Event()
+        self.saving = False
+        self.background_save = False
         self.video_requested = Event()
         self.video_directory = None
         self.video_writer = None
@@ -79,11 +81,11 @@ class CaptureView:
 
     def can_save(self):
         return (len(self.frames) >= self.required_frames and self.pair_ready is not False
-                and self._requested_capture_split is None)
+                and not self.saving and not self.save.is_set() and self._requested_capture_split is None)
 
     def request_capture_split(self, split):
         with self.lock:
-            if self.capture_split is None or self._requested_capture_split is not None or self.save.is_set():
+            if self.capture_split is None or self._requested_capture_split is not None or self.save.is_set() or self.saving:
                 return False
             if split != self.capture_split["split"]:
                 self._requested_capture_split = split
@@ -217,6 +219,7 @@ class CaptureView:
                             title=view.title,
                             devices=dict(view.device_states),
                             can_save=view.can_save(),
+                            saving=view.saving,
                             settings_pending=view.settings_pending,
                             connection_pending=view.connection_pending,
                             camera_active=view.connection_pending or (
@@ -352,7 +355,7 @@ class CaptureView:
                     return
                 group_controls = {"/group/previous": "can_previous", "/group/next": "can_advance"}
                 if self.path in group_controls:
-                    if not (view.group_status or {}).get(group_controls[self.path]):
+                    if view.saving or view.save.is_set() or not (view.group_status or {}).get(group_controls[self.path]):
                         self.send_error(409, "Group navigation unavailable")
                         return
                     event = view.previous_group if self.path == "/group/previous" else view.next_group
@@ -698,6 +701,8 @@ class CaptureView:
                 if first_preview:
                     self.log("已收到首张预览图")
         if self.save.is_set():
-            self.save.clear()
+            with self.lock:
+                self.saving = self.background_save
+                self.save.clear()
             return ord(" ")
         return -1
