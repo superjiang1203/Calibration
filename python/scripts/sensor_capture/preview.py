@@ -677,7 +677,12 @@ class CaptureView:
         now = time.monotonic()
         if self.images and now >= self.next_preview:
             interval = 1 / 30
-            self.next_preview = max(now + interval / 2, self.next_preview + interval)
+            # Preserve the 30 Hz clock when a camera frame arrives between ticks.
+            # Restart after a stall instead of replaying missed publications.
+            if now - self.next_preview >= interval:
+                self.next_preview = now + interval
+            else:
+                self.next_preview += interval
             frames = {}
             for name, image in self.images.items():
                 ok, jpeg = cv2.imencode(".jpg", image)
