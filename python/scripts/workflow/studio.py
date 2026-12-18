@@ -576,10 +576,17 @@ class Studio:
                     continue
                 if line.startswith("PERF "):
                     continue
+                if self.mode == "stereo" and sys.stdout and not line.startswith("CALIBRATION_"):
+                    try:
+                        print(raw, flush=True)
+                    except (OSError, ValueError):
+                        pass  # A closed launch terminal must not interrupt the worker pipe.
                 with self.lock:
                     mode = self.mode
                     phase_prefix = f"CALIBRATION_{mode.upper()}_PHASE="
-                    if mode in CAPTURE_TYPES and line.startswith(phase_prefix):
+                    if mode in ("stereo", "intrinsics") and line == "CALIBRATION_CHECKERBOARD_PHASE=solve":
+                        self.phase, self.url = "solve", None
+                    elif mode in CAPTURE_TYPES and line.startswith(phase_prefix):
                         phase = line.removeprefix(phase_prefix)
                         if phase in ("solve", "paused"):
                             self.phase, self.url = phase, None

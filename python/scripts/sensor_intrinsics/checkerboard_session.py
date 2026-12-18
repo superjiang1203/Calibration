@@ -330,8 +330,13 @@ def _capture_session(config, session_path, view):
                 view.capture_split = dict(view.capture_split, **{counter: view.capture_split[counter] + 1})
             last_saved = time.monotonic()
             missing = [label for label, found in detected.items() if not found]
-            print(f'Saved capture {saved_batches}'
-                  + (f'; detection not found: {missing or "none"}; paired captures: {len(metadata["pairs"])}' if pattern else ''))
+            if config['mode'] == 'sensor_extrinsics':
+                group_name = '标定组' if capture['split'] == 'train' else '验证组'
+                view.log(f'{group_name}已保存第 {view.capture_split[counter]} 对图像，'
+                         f'累计 {len(metadata["pairs"])} 对。未检测到棋盘格的相机：{", ".join(missing) or "无"}。')
+            else:
+                print(f'Saved capture {saved_batches}'
+                      + (f'; detection not found: {missing or "none"}' if pattern else ''), flush=True)
             count = settings.get('target_count', 0)
             if count and saved_batches >= count:
                 break

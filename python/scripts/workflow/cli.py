@@ -209,6 +209,8 @@ def main(argv=None) -> int:
                 if session.is_dir():
                     print(f"Saved capture session: {session}")
                 return 0
+            print("CALIBRATION_CHECKERBOARD_PHASE=solve", flush=True)
+            print(f"采集结束，开始处理棋盘格会话 {session}", flush=True)
             if not (session / "capture_metadata.json").is_file():
                 print("No calibration images saved.")
                 return 1

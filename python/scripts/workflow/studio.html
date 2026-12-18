@@ -656,7 +656,7 @@ async function refresh() {
         const captureError = captureModes.includes(state.mode) && state.exit_code
             ? state.logs.slice().reverse().find(line => line.startsWith('Error: '))?.slice(7) : '';
         byId('status').textContent = actionError || (state.running
-            ? name + (state.phase === 'solve' ? '正在处理已有数据…' : state.url ? '运行中。' : '正在启动…')
+            ? name + (state.phase === 'solve' ? '正在处理数据，请查看任务日志…' : state.url ? '运行中。' : '正在启动…')
             : state.phase === 'needs_supplement' ? markerSupplementText(state.marker_resume) + ' 点击「继续采集」。'
             : state.phase === 'paused' ? '已保存采集进度，可继续采集。'
             : state.phase === 'switched' ? '已结束上一项任务，可启动所选页签。'

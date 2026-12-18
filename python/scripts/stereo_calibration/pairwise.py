@@ -455,7 +455,9 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
         if isinstance(expected, dict):
             expected = [expected["width"], expected["height"]]
         expected = tuple(expected) if expected else None
-        for relative in images[label]:
+        total = len(images[label])
+        print(f"{label} 开始检测棋盘格，共 {total} 张。", flush=True)
+        for number, relative in enumerate(images[label], 1):
             path, relative = _image_path(session, relative)
             key = (label, relative)
             if key in seen:
@@ -474,7 +476,7 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
             detection_audits.append({"image": relative,
                                      "split": "validation" if key in heldout else "training", **audit})
             detail = audit.get("detail", audit.get("detector", ""))
-            print(f"{label}: {relative}: {audit['status']}" + (f" ({detail})" if detail else ""))
+            print(f"[{number}/{total}] {label}: {relative}: {audit['status']}" + (f" ({detail})" if detail else ""), flush=True)
         training = [observation for relative, observation in accepted.items() if (label, relative) not in heldout]
         validation = [observation for relative, observation in accepted.items() if (label, relative) in heldout]
         sensor_result = {"source_image_count": len(seen), "valid_image_count": len(accepted),
@@ -498,6 +500,8 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
             print(f"{label}: intrinsics {'fixed' if fixed else 'estimated'}; source: {sensor_result['intrinsics_source']}")
             training, fit = _fit_intrinsics_with_rejection(training, pattern, square, opts, sensor_result, session, label,
                                                           fixed[0] if fixed else None)
+            print(f"{label} 保留 {len(training)} 张训练图，训练 RMS {fit.rms:.6f} px，"
+                  f"开始验证 {len(validation)} 张图。", flush=True)
             for entry in sensor_result["rejected_training_views"]:
                 accepted.pop(entry["image"], None)
             if (not np.isfinite(fit.rms) or not np.isfinite(fit.camera_matrix).all()
@@ -625,6 +629,7 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                     for candidate in raw.get("sdk_transforms", []):
                         if candidate.get("left_label") == left and candidate.get("right_label") == right:
                             prior = candidate["transform"]
+                print(f"{left} → {right} 正在匹配棋盘格角点顺序，训练 {len(training)} 对，验证 {len(validation)} 对。", flush=True)
                 initial, ordering = _initial_transform(objects, training, pair_cameras, pattern, prior)
                 pair_result["ordering"] = ordering
                 if ordering["global_ambiguity"]:
@@ -639,8 +644,10 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                 ordered = [view for view in ordered if not view["ordering_ambiguous"]]
                 if len(ordered) < opts["min_views"]:
                     raise ValueError("Too few unambiguous training pairs")
-                for _ in range(3):
+                for iteration in range(1, 4):
+                    print(f"第 {iteration} 轮双目外参拟合，使用 {len(ordered)} 对训练图。", flush=True)
                     rms, transform = _fit_stereo(objects, ordered, pair_cameras)
+                    print(f"双目训练 RMS {rms:.6f} px，正在复查角点顺序。", flush=True)
                     revised = [_select_order(objects, view, pair_cameras, transform, pattern) for view in ordered]
                     if any(view["ordering_ambiguous"] for view in revised):
                         raise ValueError("Fitted extrinsics leave corner order ambiguous")
@@ -657,17 +664,18 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                             "message": f"第二相机角点编号旋转 {view['right_order_rotation_deg']} 度后参与拟合"})
                         print(f"{left} -> {right}: {view['right_image']}: corner order rotated {view['right_order_rotation_deg']} degrees")
                 errors = []
-                for original in validation:
+                for index, original in enumerate(validation, 1):
                     view = _select_order(objects, original, pair_cameras, transform, pattern)
                     errors.append({"capture_index": view["capture_index"], "left_image": view["left_image"],
                                    "right_image": view["right_image"],
                                    "right_order_rotation_deg": view["right_order_rotation_deg"],
                                    "right_reprojection_rmse_px": view["ordering_best_rmse_px"],
                                    "ordering_ambiguous": view["ordering_ambiguous"]})
-                    if view["ordering_ambiguous"]:
-                        print(f"{left} -> {right}: validation {view['right_image']}: ambiguous_corner_order")
-                    elif view["ordering_best_rmse_px"] >= opts["max_validation_rmse_px"]:
-                        print(f"{left} -> {right}: validation {view['right_image']}: residual {view['ordering_best_rmse_px']:.6f} px")
+                    error = view["ordering_best_rmse_px"]
+                    status = ("角点顺序不确定" if view["ordering_ambiguous"] else
+                              "通过" if error < opts["max_validation_rmse_px"] else "超限")
+                    print(f"[验证 {index}/{len(validation)}] {view['right_image']} "
+                          f"跨相机 RMSE {error:.6f} px，{status}", flush=True)
                 summary = _summary(errors, "right_reprojection_rmse_px")
                 excluded_errors = []
                 for rejected in pair_result["rejected_pairs"]:

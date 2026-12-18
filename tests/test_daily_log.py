@@ -23,7 +23,8 @@ class DailyLogTest(unittest.TestCase):
             studio.mode = "stereo"
             studio.task_log = studio.daily
             output = "  首行\n" + "训练图\n" * 120 + "PERF preview\n验证不通过\n"
-            studio.monitor(SimpleNamespace(stdout=io.StringIO(output), wait=lambda: 1, pid=123))
+            with redirect_stdout(io.StringIO()):
+                studio.monitor(SimpleNamespace(stdout=io.StringIO(output), wait=lambda: 1, pid=123))
             text = next(folder.glob("*.log")).read_text(encoding="utf-8")
             self.assertIn("  首行", text)
             self.assertEqual(text.count("训练图"), 120)
@@ -31,6 +32,25 @@ class DailyLogTest(unittest.TestCase):
             self.assertIn("code=1", text)
             self.assertNotIn("PERF", text)
             self.assertIn("PERF", next((folder / "diagnostics").glob("*.log")).read_text(encoding="utf-8"))
+
+    def test_stereo_releases_capture_and_streams_before_exit(self):
+        with TemporaryDirectory() as root, redirect_stdout(io.StringIO()) as console:
+            studio = Studio(SimpleNamespace(ssh=None), {})
+            studio.mode = "stereo"
+            studio.task_log = DailyLog(Path(root))
+            output = "CALIBRATION_CAPTURE_PORT=5000\nCALIBRATION_CHECKERBOARD_PHASE=solve\n[1/70] 检测中\n"
+
+            def wait():
+                state = studio.snapshot()
+                self.assertTrue(state["running"])
+                self.assertIsNone(state["url"])
+                self.assertEqual(state["phase"], "solve")
+                self.assertEqual(state["logs"], ["[1/70] 检测中"])
+                self.assertEqual(console.getvalue(), "[1/70] 检测中\n")
+                return 0
+
+            studio.process = SimpleNamespace(stdout=io.StringIO(output), wait=wait, pid=123)
+            studio.monitor(studio.process)
 
     def test_cli_tees_both_streams_once(self):
         def command():
