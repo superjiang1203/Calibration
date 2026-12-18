@@ -214,6 +214,15 @@ def validate_sensor_profile(profile, profile_path, label='camera'):
     return profile
 
 
+def apply_stereo_limits(options, mode):
+    """Honor stricter user limits, including when reopening legacy sessions."""
+    if mode == "sensor_extrinsics":
+        options["max_view_rmse_px"] = min(options["max_view_rmse_px"], 0.5)
+        options["max_validation_rmse_px"] = min(options["max_validation_rmse_px"], 1.0)
+        options["reject_outliers"] = True
+        options.pop("max_outlier_fraction", None)
+
+
 def load_config(path: Path | str | None = None) -> dict[str, Any]:
     """Load JSON; profile references resolve relative to the workflow file."""
     config_path = DEFAULT_CONFIG if path is None else Path(path).expanduser()
@@ -303,9 +312,11 @@ def load_config(path: Path | str | None = None) -> dict[str, Any]:
         _number(calibration_defaults[key], f"calibration.{key}", positive=True)
     if type(calibration_defaults["reject_outliers"]) is not bool:
         raise ValueError("calibration.reject_outliers must be a boolean")
-    fraction = _number(calibration_defaults["max_outlier_fraction"], "calibration.max_outlier_fraction", positive=True)
-    if fraction > 0.5:
-        raise ValueError("calibration.max_outlier_fraction must be <= 0.5")
+    apply_stereo_limits(calibration_defaults, mode)
+    if mode == "sensor_intrinsics":
+        fraction = _number(calibration_defaults["max_outlier_fraction"], "calibration.max_outlier_fraction", positive=True)
+        if fraction > 0.5:
+            raise ValueError("calibration.max_outlier_fraction must be <= 0.5")
     return dict(schema_version=2, mode=mode, board=board, sensors=sensors,
                 capture=capture_defaults, calibration=calibration_defaults,
                 _config_path=str(config_path))

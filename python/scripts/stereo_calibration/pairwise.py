@@ -24,6 +24,7 @@ from ..sensor_intrinsics.fitting import (
     calibrate_once, coverage_statistics, pose_statistics, quality_warnings, verify_observations,
 )
 from ..session_storage import commit_staged_files, sensor_image_directories, utc_now_iso
+from ..workflow.config import apply_stereo_limits
 from .report import save_quality_report
 
 
@@ -121,7 +122,7 @@ def _validation_images(session, metadata):
     return {key for key, split in splits.items() if split == "test"}
 
 
-def _options(options):
+def _options(options, mode="sensor_extrinsics"):
     result = {"model": "standard", "min_views": 15,
               "detect_max_dim": 1600, "max_rms_px": 1.0, "max_validation_rmse_px": 2.0,
               "max_pair_delta_ms": 5.0, "reject_outliers": True,
@@ -142,9 +143,11 @@ def _options(options):
         raise ValueError("reject_outliers must be true or false")
     if "use_known_intrinsics" in result and result["use_known_intrinsics"] is not None and type(result["use_known_intrinsics"]) is not bool:
         raise ValueError("use_known_intrinsics must be true or false")
-    result["max_outlier_fraction"] = float(result["max_outlier_fraction"])
-    if not 0 < result["max_outlier_fraction"] <= 0.5:
-        raise ValueError("max_outlier_fraction must be > 0 and <= 0.5")
+    apply_stereo_limits(result, mode)
+    if mode == "sensor_intrinsics":
+        result["max_outlier_fraction"] = float(result["max_outlier_fraction"])
+        if not 0 < result["max_outlier_fraction"] <= 0.5:
+            raise ValueError("max_outlier_fraction must be > 0 and <= 0.5")
     return result
 
 
@@ -206,7 +209,8 @@ def _fixed_fit(training, pattern, square, camera):
 def _fit_intrinsics_with_rejection(training, pattern, square, opts, sensor_result, session, label, fixed=None):
     """Refit after removing the worst training view; never inspect holdout errors."""
     retained = list(training)
-    budget = int(len(retained) * opts["max_outlier_fraction"])
+    fraction = opts.get("max_outlier_fraction")
+    budget = int(len(retained) * fraction) if fraction is not None else None
     rejected = sensor_result["rejected_training_views"]
     while True:
         fit = (_fixed_fit(retained, pattern, square, fixed) if fixed is not None
@@ -216,17 +220,15 @@ def _fit_intrinsics_with_rejection(training, pattern, square, opts, sensor_resul
         if errors.size != len(retained) or not np.isfinite(errors).all():
             raise ValueError("Invalid per-view residuals; automatic rejection cannot continue")
         for view, error in zip(retained, errors):
-            if error > opts["max_view_rmse_px"]:
+            if error >= opts["max_view_rmse_px"]:
                 sensor_result.setdefault("image_warnings", []).append({
                     "image": Path(view.path).relative_to(session).as_posix(),
                     "stage": "内参拟合", "iteration": len(rejected) + 1,
-                    "message": f"逐图训练 RMSE {error:.6f} px 超过 {opts['max_view_rmse_px']:.6f} px 阈值"})
+                    "message": f"逐图训练 RMSE {error:.6f} px 达到或超过 {opts['max_view_rmse_px']:.6f} px 阈值"})
         worst = int(np.argmax(errors))
-        if not opts["reject_outliers"] or errors[worst] <= opts["max_view_rmse_px"]:
+        if not opts["reject_outliers"] or errors[worst] < opts["max_view_rmse_px"]:
             return retained, fit
-        if len(retained) - 1 < opts["min_views"]:
-            raise ValueError("High-residual training views remain, but rejection would violate min_views")
-        if len(rejected) >= budget:
+        if budget is not None and len(rejected) >= budget:
             raise ValueError("High-residual training views remain after reaching max_outlier_fraction; inspect the data")
         view = retained.pop(worst)
         entry = {"image": Path(view.path).relative_to(session).as_posix(),
@@ -234,6 +236,8 @@ def _fit_intrinsics_with_rejection(training, pattern, square, opts, sensor_resul
                  "iteration": len(rejected) + 1, "reason": "intrinsic_training_rmse_exceeds_threshold"}
         rejected.append(entry)
         sensor_result["training_image_count"] = len(retained)
+        if len(retained) < opts["min_views"]:
+            raise ValueError(f"剔除超限图片后仅剩 {len(retained)} 张训练图，至少需要 {opts['min_views']} 张，请补拍。")
         print(f"{label}: excluded training image {entry['image']}: {errors[worst]:.6f} px; refitting intrinsics")
 
 
@@ -248,6 +252,11 @@ def _summary(entries, key):
         return {"count": 0, "mean_rmse_px": None, "max_rmse_px": None}
     return {"count": int(values.size), "mean_rmse_px": float(np.mean(values)),
             "max_rmse_px": float(np.max(values))}
+
+
+def _validation_passes(summary, limit):
+    maximum = summary["max_rmse_px"]
+    return maximum is not None and maximum < limit
 
 
 def _save_bundle(outputs):
@@ -404,7 +413,7 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
     Image failures and correspondence decisions are retained in quality reports.
     """
     session, output_dir = Path(session).resolve(), Path(output_dir).resolve()
-    opts = _options(options)
+    opts = _options(options, mode)
     if mode not in {"sensor_intrinsics", "sensor_extrinsics"}:
         raise ValueError("Unsupported calibration mode")
     if mode == "sensor_intrinsics" and opts.get("use_known_intrinsics") is True:
@@ -509,8 +518,7 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                 for entry in excluded_entries]
             summary = _summary(entries, "view_rms_px")
             passed = bool(fit.rms <= opts["max_rms_px"] and summary["count"] == len(validation)
-                          and summary["max_rmse_px"] is not None
-                          and summary["max_rmse_px"] <= opts["max_validation_rmse_px"])
+                          and _validation_passes(summary, opts["max_validation_rmse_px"]))
             sensor_result.update({"passed": passed, "training_rms_px": fit.rms,
                                   "validation": summary, "warnings": warnings,
                                   "image_size": training[0].image_size, "coverage": coverage, "poses": poses,
@@ -528,7 +536,7 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
             for entry in entries:
                 if entry.get("status") != "ok":
                     print(f"{label}: validation {Path(entry['path']).name}: {entry.get('status')}")
-                elif entry["view_rms_px"] > opts["max_validation_rmse_px"]:
+                elif entry["view_rms_px"] >= opts["max_validation_rmse_px"]:
                     print(f"{label}: validation residual {Path(entry['path']).name}: {entry['view_rms_px']:.6f} px")
             if not passed:
                 sensor_result["reason"] = "Intrinsic training RMS, held-out pose estimation or held-out residual exceeds the configured quality limits"
@@ -658,7 +666,7 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                                    "ordering_ambiguous": view["ordering_ambiguous"]})
                     if view["ordering_ambiguous"]:
                         print(f"{left} -> {right}: validation {view['right_image']}: ambiguous_corner_order")
-                    elif view["ordering_best_rmse_px"] > opts["max_validation_rmse_px"]:
+                    elif view["ordering_best_rmse_px"] >= opts["max_validation_rmse_px"]:
                         print(f"{left} -> {right}: validation {view['right_image']}: residual {view['ordering_best_rmse_px']:.6f} px")
                 summary = _summary(errors, "right_reprojection_rmse_px")
                 excluded_errors = []
@@ -680,7 +688,7 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                                                 "status": "pose_failed", "reason": str(error)})
                 pair_result["excluded_validation"] = _summary(excluded_errors, "right_reprojection_rmse_px")
                 pair_result["excluded_validation_views"] = excluded_errors
-                passed = bool(rms <= opts["max_rms_px"] and summary["max_rmse_px"] <= opts["max_validation_rmse_px"]
+                passed = bool(rms <= opts["max_rms_px"] and _validation_passes(summary, opts["max_validation_rmse_px"])
                               and not any(entry["ordering_ambiguous"] for entry in errors))
                 baseline = float(np.linalg.norm(transform[:3, 3]))
                 pair_result.update({"passed": passed, "baseline_mm": baseline, "stereo_rms_px": rms,

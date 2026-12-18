@@ -68,6 +68,11 @@ def _capture_session(config, session_path, view):
         'camera_preview': '实时相机预览',
     }[config['mode']]
     shared_ir = len(sensors) == 2 and all(s['sensor_type'] == 'orbbec' and s['stream'].startswith('ir_') for s in sensors) and sensors[0]['sensor_index'] == sensors[1]['sensor_index']
+    if config['mode'] == 'sensor_extrinsics':
+        if shared_ir:
+            view.log(f"双红外按设备帧时间戳配对，允许差值 ≤ {settings['max_pair_delta_ms']} ms。")
+        else:
+            view.log("两台相机依次读图，无法比较曝光时刻。每次保存前请停稳，直至两路画面均已刷新并保存完成。")
     groups = {' / '.join(labels): sensors} if shared_ir else {s['label']: [s] for s in sensors}
     view.device_states = dict.fromkeys(groups, 'disconnected')
     view.required_frames = len(labels)

@@ -43,7 +43,7 @@ def _image_diagnostics(sensor, options):
             issues.append(detection["status"] + (": " + detection["detail"] if detection.get("detail") else ""))
         if image in rejected:
             stage = "剔除后验证"
-            issues.append(f"训练阶段剔除：{rejected[image]['rmse_px_before_removal']:.6f} px > "
+            issues.append(f"训练阶段剔除：{rejected[image]['rmse_px_before_removal']:.6f} px ≥ "
                           f"{rejected[image]['threshold_px']:.6f} px")
             entry = excluded.get(image, {})
             error = entry.get("view_rms_px")
@@ -59,8 +59,8 @@ def _image_diagnostics(sensor, options):
             limit = options.get("max_validation_rmse_px", 2.0)
             if validation[image].get("status") != "ok":
                 issues.append("留出验证：" + validation[image].get("status", "unknown"))
-        if error is not None and error > limit:
-            issues.append(f"{stage}误差超限：{error:.6f} px > {limit:.6f} px")
+        if error is not None and error >= limit:
+            issues.append(f"{stage}误差超限：{error:.6f} px ≥ {limit:.6f} px")
         rows.append({"image": image, "stage": stage, "detector": detection.get("detector"),
                      "rmse_px": error, "threshold_px": limit,
                      "issues": issues, "status": "issue" if issues else "ok"})
@@ -163,8 +163,8 @@ def render_markdown(result, items):
                     issues.append("角点编号有歧义")
                 error = row.get("right_reprojection_rmse_px")
                 limit = result.get("options", {}).get("max_validation_rmse_px", 2.0)
-                if error is not None and error > limit:
-                    issues.append(f"RMSE {error:.6f} px 超过 {limit:.6f} px 阈值")
+                if error is not None and error >= limit:
+                    issues.append(f"RMSE {error:.6f} px 达到或超过 {limit:.6f} px 阈值")
                 if issues:
                     anomalies.append((f"{row['left_image']} / {row['right_image']}", stage, "；".join(issues)))
     if anomalies:

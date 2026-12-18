@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from ..sensor_intrinsics.fitting import verify_observations
-from .pairwise import _detect_image, _image_path, _load_manifest, _options, _select_order, _summary, _validation_images
+from .pairwise import _detect_image, _image_path, _load_manifest, _options, _select_order, _summary, _validation_images, _validation_passes
 
 
 def _read_yaml(path, keys):
@@ -63,7 +63,7 @@ def _transform(path):
 def verify_session(session, calibration_dir, options, mode):
     """Evaluate validation captures with fixed saved K/D/R/T; write no files."""
     session, calibration_dir = Path(session).resolve(), Path(calibration_dir).resolve()
-    opts = _options(options)
+    opts = _options(options, mode)
     if mode not in {"sensor_intrinsics", "sensor_extrinsics"}:
         raise ValueError("Unsupported verification mode")
     raw, _, sensors, images, captures, pattern, objects, square = _load_manifest(session)
@@ -103,7 +103,7 @@ def verify_session(session, calibration_dir, options, mode):
                                            camera["camera_matrix"], camera["distortion_coefficients"])
         summary = _summary(entries, "view_rms_px")
         passed = bool(len(accepted) >= 3 and summary["count"] == len(accepted)
-                      and summary["max_rmse_px"] is not None and summary["max_rmse_px"] <= limit)
+                      and _validation_passes(summary, limit))
         result["sensors"][label] = {"valid_image_count": len(accepted), "validation": summary, "passed": passed}
         if not passed:
             result["sensors"][label]["reason"] = "Need >=3 valid images, successful board poses and all fixed-intrinsic residuals within the configured limit"
@@ -157,7 +157,7 @@ def verify_session(session, calibration_dir, options, mode):
             print(f"{left} -> {right}: verify {lp} / {rp}: {error:.6f} px; order rotation={ordered['right_order_rotation_deg']} degrees; ambiguous={ordered['ordering_ambiguous']}")
         summary = _summary(errors, "right_reprojection_rmse_px")
         passed = bool(len(errors) >= 3 and summary["count"] == len(errors) and summary["max_rmse_px"] is not None
-                      and summary["max_rmse_px"] <= limit and not any(entry.get("ordering_ambiguous", False) for entry in errors))
+                      and _validation_passes(summary, limit) and not any(entry.get("ordering_ambiguous", False) for entry in errors))
         pair = {"left_sensor": left, "right_sensor": right, "baseline_mm": baseline, "validation": summary, "passed": passed}
         if not passed:
             pair["reason"] = "Need >=3 usable pairs, unambiguous corner ordering and all fixed-extrinsic cross-projection residuals within the configured limit"
