@@ -28,7 +28,7 @@
 
 采集数据保存在相机所在主机的 `data/`，标定结果保存在 `output/`。
 
-工作台日志位于启动 Studio 的主机项目目录 `logs/YYYY-MM-DD.log`。当天重启继续追加，跨午夜自动换文件。排查掉帧可搜索 `PERF` 查看预览帧率和拍照耗时。SSH 模式下远端任务的控制台输出也汇总到这里。
+标定、采集和验证的控制台输出按任务追加到启动主机的 `logs/YYYY-MM-DD.log`，包含错误信息和退出码。直接在 Linux 上运行时请查看 Linux 工程目录。通过 Studio SSH 运行时请查看启动 Studio 的主机。相机预览和帧率诊断单独写入 `logs/diagnostics/YYYY-MM-DD.log`。
 
 <details>
 <summary>首次安装与配置</summary>

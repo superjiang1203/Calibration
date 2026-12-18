@@ -16,4 +16,7 @@ else:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    from python.scripts.session_storage import PROJECT_ROOT
+    from python.scripts.workflow.daily_log import run_cli
+
+    raise SystemExit(run_cli(main, PROJECT_ROOT / "logs"))

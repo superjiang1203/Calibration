@@ -208,6 +208,7 @@ class Studio:
         self.lock = Lock()
         self.logs = deque(maxlen=100)
         self.daily = DailyLog(PROJECT_ROOT / "logs")
+        self.diagnostics = DailyLog(PROJECT_ROOT / "logs" / "diagnostics")
         self.process = None
         self.mode = self.url = self.exit_code = None
         self.phase = None
@@ -514,7 +515,12 @@ class Studio:
                 None,
             )
             self.logs.clear()
-            self.daily.write(mode, f"start pid={process.pid} command={command} session={session or '-'}")
+            preview_only = mode in PREVIEW_PROFILES or mode == "imu" or (
+                mode == "intrinsics" and command == "capture" and camera == "vcamera")
+            self.task_log = self.diagnostics if preview_only else self.daily
+            self.task_log.write(mode, f"=== 开始 {command} | pid={process.pid} | "
+                                      f"target={self.args.ssh or 'local'} | session={session or '-'} | "
+                                      f"config={preset or (self.config.get(mode, '-') if mode not in ('imu', 'imu_calibration') else 'imu')} ===")
             if tracking and self.recent:
                 options = {"preset": preset or profile, "marker_dictionary": marker_dictionary or ""}
                 if not marker_dictionary:
@@ -555,16 +561,19 @@ class Studio:
                     "marker_references": marker_references or "",
                 }
                 self.capture_options = {key: options[key] for key in CAPTURE_OPTIONS[mode]}
-            Thread(target=self.monitor, args=(process,), daemon=True).start()
+            self.monitor_thread = Thread(target=self.monitor, args=(process,), daemon=True)
+            self.monitor_thread.start()
 
     def monitor(self, process):
         geometry_saved = False
         with process.stdout:
             for line in process.stdout:
-                line = line.strip()
+                raw = line.rstrip("\r\n")
+                line = raw.strip()
+                log = self.diagnostics if line.startswith("PERF ") else self.task_log
+                log.write(self.mode, raw)
                 if not line:
                     continue
-                self.daily.write(self.mode, line)
                 if line.startswith("PERF "):
                     continue
                 with self.lock:
@@ -616,7 +625,7 @@ class Studio:
                             geometry_saved = True
                         self.logs.append(line)
         code = process.wait()
-        self.daily.write(self.mode, f"exit pid={process.pid} code={code}")
+        self.task_log.write(self.mode, f"=== 结束 pid={process.pid} code={code} ===")
         with self.lock:
             mode = self.mode
             if code == 0 and self.session and (geometry_saved or (mode == "pivot" and self.phase == "solve")):
@@ -640,6 +649,7 @@ class Studio:
                 return
             if self.mode not in ("imu", "imu_calibration") and not shutdown:
                 raise ValueError("在采集页点击「结束采集」，以保存会话并完成当前任务。")
+            monitor = self.monitor_thread
             capture_url = self.url if shutdown and self.mode in CAPTURE_TYPES else None
         paused = False
         if capture_url and process.poll() is None:
@@ -664,6 +674,7 @@ class Studio:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+            monitor.join(timeout=3)
 
     def shutdown(self):
         with self.lock:
@@ -686,7 +697,6 @@ def main(argv=None):
     scope_key = hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:24]
     recent = RecentPaths(PROJECT_ROOT / "configs" / "studio.local" / f"{scope_key}.json")
     studio = Studio(args, json.loads(args.config.read_text(encoding="utf-8-sig")), recent)
-    studio.daily.write("studio", f"start target={args.ssh or 'local'} python={sys.version.split()[0]}")
     Thread(target=studio.restore_capture_resumes, daemon=True).start()
     page = Path(__file__).with_suffix(".html").read_bytes()
 
@@ -761,7 +771,7 @@ def main(argv=None):
                     self.send_error(404)
                     return
             except (ValueError, KeyError, OSError) as error:
-                studio.daily.write("studio", f"request failed {self.path.partition('?')[0]} {error}")
+                studio.diagnostics.write("studio", f"request failed {self.path.partition('?')[0]} {error}")
                 self.send(
                     409, json.dumps({"error": str(error)}).encode(), "application/json"
                 )
@@ -823,5 +833,4 @@ def main(argv=None):
                     ctypes.windll.kernel32.SetConsoleCtrlHandler(console_handler, False)
                 for signum, handler in previous_signals.items():
                     signal.signal(signum, handler)
-                studio.daily.write("studio", "exit")
     return 0
