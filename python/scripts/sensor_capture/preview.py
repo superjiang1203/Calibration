@@ -167,6 +167,13 @@ class CaptureView:
             def log_message(self, *_args):
                 pass
 
+            def handle(self):
+                try:
+                    super().handle()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    # Page switches and cancelled frame requests close the HTTP socket.
+                    self.close_connection = True
+
             def do_GET(self):
                 revision = None
                 tip = None

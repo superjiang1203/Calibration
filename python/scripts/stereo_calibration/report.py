@@ -120,6 +120,8 @@ def render_markdown(result, items):
              "留出验证图不参与拟合，验证均值是逐图 RMSE 的平均值。", "",
              "| 对象 | 拟合图/配对数 | 留出验证数 | 标定 RMS | 验证平均 RMSE | 验证最大 RMSE |",
              "| --- | ---: | ---: | ---: | ---: | ---: |"]
+    if result.get("training_only"):
+        lines.insert(2, "**未采集验证组，仅报告训练误差，未独立验证。**")
     for label, item in items:
         label = label.replace(" -> ", " → ")
         validation = item.get("validation", {})
@@ -127,7 +129,15 @@ def render_markdown(result, items):
         lines.append(f"| {label} | {count} | {validation.get('count', 0)} | "
                      f"{number(item.get('training_rms_px', item.get('stereo_rms_px')))} | "
                      f"{number(validation.get('mean_rmse_px'))} | {number(validation.get('max_rmse_px'))} |")
+    for label, item in items:
+        if item.get("reason"):
+            lines.append(f"- {label}：{item['reason']}")
+    if result.get("diagnostic_candidates"):
+        lines.append("候选内外参仅供诊断，见 JSON 的 diagnostic_candidates。")
     for pair in result["pairs"]:
+        if training := pair.get("training_reprojection"):
+            lines.extend(["", f"训练组跨相机重投影 RMSE 均值 {number(training['mean_rmse_px'])} px，"
+                          f"最大值 {number(training['max_rmse_px'])} px。"])
         if pair.get("baseline_mm") is not None:
             lines.extend(["", f"{pair['left_sensor']} → {pair['right_sensor']}：基线 {pair['baseline_mm']:.6f} mm。"])
     lines.extend(["", "双目标定 RMS 合并两台相机各自原图像素误差；外参验证 RMSE 按第二相机像素计算。"])

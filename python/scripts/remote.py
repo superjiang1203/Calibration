@@ -142,6 +142,8 @@ def run_workflow(args, root, *, marker=False):
     ):
         if value is not None:
             command_args.extend((flag, remote_path(value, root)))
+    if galaxy := getattr(args, "stereo_galaxy", None):
+        command_args.extend(("--stereo-galaxy", "auto" if galaxy == "auto" else remote_path(Path(galaxy), root)))
     script = "calibrate_marker.py" if marker else "calibrate.py"
     if getattr(args, "tracking_imu_mount", None):
         command_args.extend(("--tracking-imu-port", args.tracking_imu_port))

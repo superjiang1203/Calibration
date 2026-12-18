@@ -237,6 +237,41 @@ class Studio:
         snapshot.update(self.preview_state(snapshot["running"], snapshot["url"]))
         return snapshot
 
+    def stereo_presets(self):
+        """Read the execution host's saved Galaxy settings, scoped to each stereo preset."""
+        def collect(root, names, read):
+            result = {}
+            for name in names:
+                if not name.endswith(".json"):
+                    continue
+                path = root / "configs" / "extrinsics" / name
+                try:
+                    data = json.loads(read(path).decode("utf-8-sig"))
+                    label = next((s["label"] for s in data["sensors"]
+                                  if Path(s["sensor_config"]).stem == "galaxy"), None)
+                    options = data.get("calibration", {})
+                    value = options.get("fixed_intrinsics", {}).get(label, "")
+                    if value and options.get("use_known_intrinsics") is not False:
+                        value = str(path.parent / value)
+                    else:
+                        value = ""
+                    result[path.relative_to(root).as_posix()] = value if label else None
+                except (OSError, KeyError, TypeError, ValueError):
+                    continue
+            return result
+
+        if not self.args.ssh:
+            folder = PROJECT_ROOT / "configs" / "extrinsics"
+            return collect(PROJECT_ROOT, (p.name for p in folder.glob("*.json")), Path.read_bytes)
+        profile = load_profile(self.args.ssh_config, self.args.ssh)
+        root = PurePosixPath(profile["project_dir"])
+        with connect(profile["host"], profile["user"], profile.get("password"),
+                     port=profile.get("port", 22)) as ssh, ssh.open_sftp() as ftp:
+            def read(path):
+                with ftp.open(str(path), "rb") as stream:
+                    return stream.read()
+            return collect(root, ftp.listdir(str(root / "configs" / "extrinsics")), read)
+
     def restore_capture_resumes(self):
         with self.lock:
             revisions, saved = dict(self.resume_revisions), dict(self.capture_resumes)
@@ -375,7 +410,9 @@ class Studio:
             if camera is not None and (camera not in ("galaxy", "vcamera") or mode not in ("intrinsics", "marker", "pivot", "imu", "imu_calibration")):
                 raise ValueError("此任务不支持该相机选项")
             capture_override = mode in ("marker", "pivot") and command in ("run", "capture", "validate-marker") and camera is not None
-            if command != "validate-marker" and bool(camera_intrinsics) != (capture_override and camera == "galaxy"):
+            if mode == "stereo" and camera_intrinsics and command == "verify":
+                raise ValueError("复核使用结果目录中的内参。")
+            if mode != "stereo" and command != "validate-marker" and bool(camera_intrinsics) != (capture_override and camera == "galaxy"):
                 raise ValueError("显式选择 Galaxy 时请输入配套内参 YAML；Vcamera 从 SDK 读取")
             if (command == "factory" and camera != "vcamera") or bool(factory_output) != (command == "factory"):
                 raise ValueError("导出图漾出厂内参需要指定 YAML 输出路径")
@@ -475,6 +512,8 @@ class Studio:
                     if pivot_imu_mount:
                         arguments.extend(("--pivot-imu-mount", pivot_imu_mount,
                                           "--pivot-imu-port", imu_port or "auto"))
+                if mode == "stereo" and camera_intrinsics:
+                    arguments.extend(("--stereo-galaxy", camera_intrinsics))
                 if capture_override:
                     arguments.extend(("--camera", camera))
                     if camera_intrinsics:
@@ -521,6 +560,11 @@ class Studio:
             self.task_log.write(mode, f"=== 开始 {command} | pid={process.pid} | "
                                       f"target={self.args.ssh or 'local'} | session={session or '-'} | "
                                       f"config={preset or (self.config.get(mode, '-') if mode not in ('imu', 'imu_calibration') else 'imu')} ===")
+            if mode == "stereo" and self.recent:
+                try:
+                    self.recent.save_fields(mode, {"preset": preset or self.config[mode]})
+                except OSError as error:
+                    self.logs.append(str(error))
             if tracking and self.recent:
                 options = {"preset": preset or profile, "marker_dictionary": marker_dictionary or ""}
                 if not marker_dictionary:
@@ -725,6 +769,13 @@ def main(argv=None):
                 self.send(
                     200, json.dumps(studio.snapshot()).encode(), "application/json"
                 )
+            elif self.path == "/stereo-presets":
+                try:
+                    profiles = studio.stereo_presets()
+                except (OSError, ValueError, KeyError, RuntimeError) as error:
+                    self.send(503, json.dumps({"error": str(error)}).encode(), "application/json")
+                    return
+                self.send(200, json.dumps(profiles).encode(), "application/json")
             elif self.path == "/presets":
                 self.send(200, json.dumps({
                     "target": args.ssh or "本机", "presets": {**PREVIEW_PROFILES, **studio.config},

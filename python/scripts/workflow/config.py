@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 from ..sensor_capture.camera_options import normalize_controls
-from ..session_storage import PROJECT_ROOT
+from ..session_storage import PROJECT_ROOT, write_json, session_path
 
 
 DEFAULT_CONFIG = PROJECT_ROOT / "configs" / "extrinsics" / "galaxy_vcamera_color.json"
@@ -223,7 +223,7 @@ def apply_stereo_limits(options, mode):
         options.pop("max_outlier_fraction", None)
 
 
-def load_config(path: Path | str | None = None) -> dict[str, Any]:
+def load_config(path: Path | str | None = None, *, stereo_galaxy=None) -> dict[str, Any]:
     """Load JSON; profile references resolve relative to the workflow file."""
     config_path = DEFAULT_CONFIG if path is None else Path(path).expanduser()
     if not config_path.is_absolute():
@@ -273,6 +273,21 @@ def load_config(path: Path | str | None = None) -> dict[str, Any]:
                                 max_view_rmse_px=1.0, max_outlier_fraction=0.2, fixed_intrinsics={},
                                 use_known_intrinsics=None)
     calibration = _object(raw.get("calibration", {}), "calibration")
+    if stereo_galaxy is not None:
+        galaxy = [sensor for sensor in sensors if sensor["sensor_type"] == "galaxy"]
+        if mode != "sensor_extrinsics" or len(galaxy) != 1:
+            raise ValueError("指定内参需要双目配置中包含一台 Galaxy。")
+        label = galaxy[0]["label"]
+        fixed = _object(calibration.get("fixed_intrinsics", {}), "calibration.fixed_intrinsics")
+        if stereo_galaxy == "auto":
+            fixed.pop(label, None)
+        else:
+            target = session_path(Path(stereo_galaxy).expanduser())
+            if not target.is_file() or target.suffix.lower() not in (".yaml", ".yml"):
+                raise ValueError(f"Galaxy 内参 YAML 不存在或格式错误：{target}")
+            fixed[label] = str(target)
+        calibration.update(use_known_intrinsics=stereo_galaxy != "auto", fixed_intrinsics=fixed)
+        raw["calibration"] = calibration
     _keys(calibration, set(calibration_defaults) | {"_comment", "_comments", "validation_stride"}, "calibration")
     calibration_defaults.update({key: value for key, value in calibration.items() if key != "validation_stride"})
     if "use_known_intrinsics" in calibration and type(calibration["use_known_intrinsics"]) is not bool:
@@ -317,6 +332,10 @@ def load_config(path: Path | str | None = None) -> dict[str, Any]:
         fraction = _number(calibration_defaults["max_outlier_fraction"], "calibration.max_outlier_fraction", positive=True)
         if fraction > 0.5:
             raise ValueError("calibration.max_outlier_fraction must be <= 0.5")
+    if stereo_galaxy is not None:
+        # Publish only after validating the full preset, K/D and resolution.
+        write_json(config_path, raw)
+        print(f"已更新 {config_path}，Galaxy 内参：{fixed.get(galaxy[0]['label'], '由本次棋盘格估计')}", flush=True)
     return dict(schema_version=2, mode=mode, board=board, sensors=sensors,
                 capture=capture_defaults, calibration=calibration_defaults,
                 _config_path=str(config_path))

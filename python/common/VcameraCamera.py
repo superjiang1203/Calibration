@@ -325,7 +325,11 @@ class VcameraCamera:
             if not status:
                 continue
             value, status = feature.GetValue()
-            if status and math.isfinite(float(value)):
+            if not status:
+                continue
+            # The SDK's Int64 variant rejects direct float conversion.
+            value = int(value) if kind == self.sdk.FeatureType.Int64 else float(value)
+            if math.isfinite(value):
                 settings[key] = {'min': float(limits.minValue), 'max': float(limits.maxValue),
                                  'cur': float(value), 'step': float(limits.step),
                                  'unit': 'µs' if key == 'exposure_us' else 'SDK'}

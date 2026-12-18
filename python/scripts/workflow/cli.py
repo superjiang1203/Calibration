@@ -58,6 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pivot-geometry", type=Path)
     parser.add_argument("--pivot-imu-mount", type=Path)
     parser.add_argument("--pivot-imu-port", default="auto")
+    parser.add_argument("--stereo-galaxy", help="双目 Galaxy 内参 YAML，auto 恢复棋盘格估计")
     parser.add_argument("--tracking-intrinsics", type=Path)
     add_target_arguments(parser, PROJECT_ROOT)
     return parser
@@ -118,6 +119,8 @@ def main(argv=None) -> int:
         if not isinstance(configured, dict):
             raise ValueError("Workflow configuration must be a JSON object")
         configured_mode = configured.get("mode")
+        if args.stereo_galaxy is not None and (configured_mode != "sensor_extrinsics" or args.command not in ("capture", "run", "calibrate")):
+            raise ValueError("--stereo-galaxy 仅适用于双目采集和标定。")
         if args.command == "validate-marker" and (configured_mode != "marker_geometry" or args.session):
             raise ValueError("几何验证采集需要 Marker 配置，并独立新建会话。")
         if args.marker_references is not None and configured_mode != "marker_geometry":
@@ -177,7 +180,7 @@ def main(argv=None) -> int:
         if args.command == "detect":
             raise ValueError("detect requires a marker_geometry configuration")
         direct_preview = args.command == "capture" and "sensor_type" in configured
-        config = load_preview_config(config_path, configured) if direct_preview else load_config(config_path)
+        config = load_preview_config(config_path, configured) if direct_preview else load_config(config_path, stereo_galaxy=args.stereo_galaxy)
         if args.marker_dictionary:
             from ..marker_calibration.live_tracking import LiveMarkerDetection
 
@@ -244,7 +247,8 @@ def main(argv=None) -> int:
                     for view in rejected:
                         print(f"  {view['image']}: RMSE={view['rmse_px_before_removal']:.6f} px, threshold={view['threshold_px']:.6f} px")
                 validation = sensor.get("validation", {})
-                print(f"{label}: validation images={validation.get('count', 0)}, mean RMSE={validation.get('mean_rmse_px')}, max RMSE={validation.get('max_rmse_px')} px")
+                if not result.get("training_only"):
+                    print(f"{label}: validation images={validation.get('count', 0)}, mean RMSE={validation.get('mean_rmse_px')}, max RMSE={validation.get('max_rmse_px')} px")
                 if sensor.get("excluded_validation_views"):
                     for view in sensor["excluded_validation_views"]:
                         print(f"{label}: excluded-image validation {view['path']}: RMSE={view.get('view_rms_px')} px, status={view['status']}")
@@ -256,9 +260,14 @@ def main(argv=None) -> int:
                     for rejected in pair.get("rejected_pairs", []):
                         print(f"  Excluded pair: {rejected['left_image']} / {rejected['right_image']}: {rejected['reason']}")
                 validation = pair.get("validation", {})
-                print(f"{title}: validation pairs={validation.get('count', 0)}, mean RMSE={validation.get('mean_rmse_px')}, max RMSE={validation.get('max_rmse_px')} px")
+                if training := pair.get("training_reprojection"):
+                    print(f"{title} 训练组跨相机重投影 RMSE 均值 {training['mean_rmse_px']:.6f} px，最大值 {training['max_rmse_px']:.6f} px")
+                if not result.get("training_only"):
+                    print(f"{title}: validation pairs={validation.get('count', 0)}, mean RMSE={validation.get('mean_rmse_px')}, max RMSE={validation.get('max_rmse_px')} px")
                 for view in pair.get("excluded_validation_views", []):
                     print(f"{title}: excluded-pair validation {view['left_image']} / {view['right_image']}: RMSE={view.get('right_reprojection_rmse_px')} px, status={view['status']}")
+        if result.get("training_only"):
+            print("本次仅检查训练误差，未进行独立验证。")
         print(f"Pixel residual checks: {'PASS' if passed else 'FAIL'}")
         for path in result.get("output_files", []):
             print(f"Saved OpenCV YAML: {path}")

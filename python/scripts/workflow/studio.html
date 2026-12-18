@@ -211,8 +211,8 @@ const modes = {
         fields: ['camera', 'preset', 'session', 'calibration_dir'], actions: sensorActions
     },
     stereo: {
-        help: '采集配对棋盘图像，求解两台相机之间的变换。复核使用已有 YAML。',
-        fields: ['preset', 'session', 'calibration_dir'], actions: sensorActions
+        help: '验证组可选。Galaxy 内参路径在执行时保存，清空后重新估计。复核使用已有结果。',
+        fields: ['preset', 'camera_intrinsics', 'session', 'calibration_dir'], actions: sensorActions
     },
     marker: {
         help: '组内保持棋盘与靶标的相对位置，移动相机取不同视角。标定结束后，选择几何 YAML 或结果目录独立验证，无需棋盘。',
@@ -255,6 +255,10 @@ const captureModes = ['marker', 'pivot'];
 const captureSessionEdited = {};
 const values = Object.fromEntries(Object.keys(modes).map(mode => [mode, {}]));
 let markerPresets = {};
+let stereoPresets = {};
+const stereoEdits = new Map();
+const stereoKey = () => (values.stereo.preset || '').trim().replaceAll('\\', '/').replace(/^.*configs\/extrinsics\//, 'configs/extrinsics/');
+
 function currentMarkerPreset() {
     const path = (values.marker.preset || '').replaceAll('\\', '/');
     if (path.endsWith('/double_cube_batch.json')) {
@@ -314,7 +318,10 @@ function renderPanel() {
     if (selected === 'marker') byId('modeHelp').textContent += ' 验证范围由 YAML 决定，目录内各棒分别验证。';
     if (measuredEdges) byId('modeHelp').textContent += ' 实测模式需要一份包含所选导航棒全部 ID 的四边长 JSON。';
     function renderField(key) {
-        const [title, hint] = inputs[key];
+        const stereoCamera = selected === 'stereo' && key === 'camera_intrinsics';
+        const [title, hint] = stereoCamera
+            ? ['Galaxy 内参 YAML（执行主机）', '留空自动估计，填写后执行时保存到双目配置']
+            : inputs[key];
         const label = document.createElement('label');
         const isSelect = ['camera', 'imu_source', 'marker_dictionary', 'marker_shape', 'tracking_imu_mode'].includes(key);
         const field = document.createElement(isSelect ? 'select' : 'input');
@@ -332,6 +339,11 @@ function renderPanel() {
                 ? title.replace('本机', '') : previewTracking ? trackingTitle : title;
         const name = document.createElement('span');
         name.textContent = selected === 'marker' && key === 'calibration_dir' ? '验证用几何 YAML 或目录' : shortLabels[key] || fieldTitle;
+        if (stereoCamera) {
+            name.textContent = 'Galaxy 内参 YAML';
+            label.hidden = stereoPresets[stereoKey()] === null;
+            label.dataset.stereoCamera = '';
+        }
         label.title = fieldTitle;
         field.setAttribute('aria-label', fieldTitle);
         label.append(name, field);
@@ -381,9 +393,24 @@ function renderPanel() {
             field.placeholder = hint;
         }
         field.value = key === 'tracking_imu_mode' ? (previewEkf ? 'ekf' : 'vision') : values[selected][key] || '';
+        if (stereoCamera) field.value = stereoEdits.get(stereoKey()) ?? stereoPresets[stereoKey()] ?? '';
         if (!isSelect && field.value) field.title = field.value;
+        if (selected === 'stereo' && key === 'preset') {
+            const list = document.createElement('datalist');
+            list.id = 'stereoConfigs';
+            for (const path of Object.keys(stereoPresets)) list.append(new Option(path, path));
+            field.setAttribute('list', list.id);
+            label.append(list);
+        }
         field.addEventListener('input', () => {
             values[selected][key] = field.value;
+            if (stereoCamera) stereoEdits.set(stereoKey(), field.value.trim());
+            if (selected === 'stereo' && key === 'preset') {
+                const label = document.querySelector('[data-stereo-camera]');
+                label.hidden = stereoPresets[stereoKey()] === null;
+                const input = label.querySelector('input');
+                input.title = input.value = stereoEdits.get(stereoKey()) ?? stereoPresets[stereoKey()] ?? '';
+            }
             if (selected === 'galaxy' && key === 'geometry') {
                 document.querySelector('[data-preview-intrinsics]').hidden = !previewEkf && !field.value.trim();
             }
@@ -494,6 +521,9 @@ function renderPanel() {
             if (selectedCamera && (overrideCapture || factoryMode || imuPage)) payload.camera = selectedCamera;
             const usePreset = mode.fields.includes('preset') && command !== 'devices';
             const optional = usePreset ? ['preset'] : [];
+            if (selected === 'stereo' && command !== 'verify' && stereoPresets[stereoKey()] !== null && stereoEdits.has(stereoKey())) {
+                payload.camera_intrinsics = stereoEdits.get(stereoKey()) || 'auto';
+            }
             if (validating && overrideCapture && selectedCamera === 'galaxy') optional.push('camera_intrinsics');
             if (imuPage) {
                 optional.push('imu_source');
@@ -685,6 +715,13 @@ async function refresh() {
 }
 
 renderPanel();
+fetch('/stereo-presets').then(response => {
+    if (!response.ok) throw new Error();
+    return response.json();
+}).then(profiles => {
+    stereoPresets = profiles;
+    if (selected === 'stereo') renderPanel();
+}).catch(() => { byId('status').textContent = '暂时无法读取双目配置，未修改的内参沿用执行主机配置。'; });
 fetch('/presets').then(response => response.json()).then(({target, presets, recent_paths, marker_presets}) => {
     markerPresets = marker_presets || {};
     byId('target').textContent = target;

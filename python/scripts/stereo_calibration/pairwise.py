@@ -426,16 +426,16 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
     grouped_validation = _validation_images(session, raw)
     heldout = grouped_validation or set()
     split_method = "explicit_capture_groups" if grouped_validation is not None else "unlabelled_all_training"
-    if not heldout:
-        print("No explicit validation captures. All images are assigned to calibration. "
-              "Collect validation images in the validation group to export a verified calibration.")
+    training_only = not heldout
+    if training_only:
+        print("未采集验证组，仅按训练误差判断是否导出。结果未经独立验证。", flush=True)
     if mode == "sensor_intrinsics" and any(sensor.get("sensor_type") in {"vcamera", "orbbec"} for sensor in sensors):
         raise ValueError("Factory camera intrinsics are supplied by the Vcamera/Orbbec SDK; sensor_intrinsics is only for non-factory cameras")
     output_dir.mkdir(parents=True, exist_ok=True)
     result = {"schema_version": 1, "created_at_utc": utc_now_iso(),
               "session": str(session), "manifest": str(manifest), "mode": mode,
               "intrinsics_mode": intrinsics_mode,
-              "validation_split": split_method,
+              "validation_split": split_method, "training_only": training_only,
               "opencv_version": cv2.__version__, "options": opts,
               "board": {"pattern_cols": pattern[0], "pattern_rows": pattern[1], "square_size_mm": square},
               "metric_definitions": {
@@ -486,8 +486,8 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
         result["sensors"][label] = sensor_result
         observations[label] = accepted
         all_observations[label] = dict(accepted)
-        if len(training) < opts["min_views"] or not validation:
-            reason = (f"Need >= {opts['min_views']} valid calibration images and an independent validation image; "
+        if len(training) < opts["min_views"] or (not training_only and not validation):
+            reason = (f"Need >= {opts['min_views']} valid calibration images; "
                       f"found {len(training)} calibration and {len(validation)} validation images")
             sensor_result["reason"] = reason
             print(f"{label}: FAIL: {reason}")
@@ -500,8 +500,7 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
             print(f"{label}: intrinsics {'fixed' if fixed else 'estimated'}; source: {sensor_result['intrinsics_source']}")
             training, fit = _fit_intrinsics_with_rejection(training, pattern, square, opts, sensor_result, session, label,
                                                           fixed[0] if fixed else None)
-            print(f"{label} 保留 {len(training)} 张训练图，训练 RMS {fit.rms:.6f} px，"
-                  f"开始验证 {len(validation)} 张图。", flush=True)
+            print(f"{label} 保留 {len(training)} 张训练图，训练 RMS {fit.rms:.6f} px。", flush=True)
             for entry in sensor_result["rejected_training_views"]:
                 accepted.pop(entry["image"], None)
             if (not np.isfinite(fit.rms) or not np.isfinite(fit.camera_matrix).all()
@@ -522,7 +521,7 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                 for entry in excluded_entries]
             summary = _summary(entries, "view_rms_px")
             passed = bool(fit.rms <= opts["max_rms_px"] and summary["count"] == len(validation)
-                          and _validation_passes(summary, opts["max_validation_rmse_px"]))
+                          and (training_only or _validation_passes(summary, opts["max_validation_rmse_px"])))
             sensor_result.update({"passed": passed, "training_rms_px": fit.rms,
                                   "validation": summary, "warnings": warnings,
                                   "image_size": training[0].image_size, "coverage": coverage, "poses": poses,
@@ -543,7 +542,8 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                 elif entry["view_rms_px"] >= opts["max_validation_rmse_px"]:
                     print(f"{label}: validation residual {Path(entry['path']).name}: {entry['view_rms_px']:.6f} px")
             if not passed:
-                sensor_result["reason"] = "Intrinsic training RMS, held-out pose estimation or held-out residual exceeds the configured quality limits"
+                sensor_result["reason"] = (f"训练 RMS {fit.rms:.6f} px 超过 {opts['max_rms_px']} px"
+                                           if fit.rms > opts["max_rms_px"] else "验证位姿求解失败或验证误差达到阈值")
                 print(f"{label}: FAIL: {sensor_result['reason']}")
             camera = {"camera_matrix": fit.camera_matrix, "distortion_coefficients": fit.dist_coeffs,
                       "image_size": training[0].image_size}
@@ -611,8 +611,8 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                            "training_pair_count": len(training), "validation_pair_count": len(validation),
                            "rejected_pairs": group["rejected_pairs"], "image_warnings": [], "warnings": []}
             result["pairs"].append(pair_result)
-            if len(training) < opts["min_views"] or not validation:
-                reason = (f"Need >= {opts['min_views']} valid calibration pairs and an independent validation pair; "
+            if len(training) < opts["min_views"] or (not training_only and not validation):
+                reason = (f"Need >= {opts['min_views']} valid calibration pairs; "
                           f"found {len(training)} calibration and {len(validation)} validation pairs")
                 pair_result["reason"] = reason
                 print(f"{left} -> {right}: FAIL: {reason}")
@@ -696,17 +696,20 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                                                 "status": "pose_failed", "reason": str(error)})
                 pair_result["excluded_validation"] = _summary(excluded_errors, "right_reprojection_rmse_px")
                 pair_result["excluded_validation_views"] = excluded_errors
-                passed = bool(rms <= opts["max_rms_px"] and _validation_passes(summary, opts["max_validation_rmse_px"])
+                passed = bool(rms <= opts["max_rms_px"] and (training_only or _validation_passes(summary, opts["max_validation_rmse_px"]))
                               and not any(entry["ordering_ambiguous"] for entry in errors))
                 baseline = float(np.linalg.norm(transform[:3, 3]))
                 pair_result.update({"passed": passed, "baseline_mm": baseline, "stereo_rms_px": rms,
                                     "training_pair_count_used": len(ordered), "validation": summary,
                                     "validation_views": errors,
                                     "training_views": [{"left_image": view["left_image"], "right_image": view["right_image"],
-                                                        "right_order_rotation_deg": view["right_order_rotation_deg"]}
+                                                        "right_order_rotation_deg": view["right_order_rotation_deg"],
+                                                        "right_reprojection_rmse_px": view["ordering_best_rmse_px"]}
                                                        for view in ordered]})
+                pair_result["training_reprojection"] = _summary(pair_result["training_views"], "right_reprojection_rmse_px")
                 if not passed:
-                    pair_result["reason"] = "Stereo training RMS, held-out residual or held-out corner ordering failed the configured quality checks"
+                    pair_result["reason"] = (f"双目训练 RMS {rms:.6f} px 超过 {opts['max_rms_px']} px"
+                                             if rms > opts["max_rms_px"] else "验证角点顺序不确定或验证误差达到阈值")
                     print(f"{left} -> {right}: FAIL: {pair_result['reason']}")
                 if any(view["timestamp_basis"] not in {"device", "sensor_exposure"} for view in group["views"]):
                     warning = "Host/unknown timestamps do not guarantee simultaneous sensor exposure; the board and rig must be stationary when each pair is saved."
@@ -727,9 +730,16 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                 print(f"{left} -> {right}: FAIL: {error}")
                 result["passed"] = False
     if result["passed"]:
+        for _, values in outputs:
+            values["validation_status"] = "not_performed" if training_only else "passed"
         _save_bundle(outputs)
         result["output_files"] = [str(path) for path, _ in outputs]
     else:
+        if training_only and any("R" in fields for _, fields in outputs):
+            result["diagnostic_candidates"] = {
+                path.stem: {key: np.asarray(value).tolist() for key, value in fields.items()}
+                for path, fields in outputs}
+            print("训练质量未通过，候选内外参仅保留在报告 JSON 的 diagnostic_candidates 中。")
         print("Calibration failed quality checks; no result YAML files were written.")
     save_quality_report(output_dir, result)
     return result
