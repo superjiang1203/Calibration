@@ -737,6 +737,8 @@ def init_geometry(frames, tools, k, d, output=None, *, allow_unseeded_groups=Fal
 class JointProblem:
     """Analytic sparse BA: shared square geometry, group placements, camera poses."""
 
+    soft_l1_scale_px = 0.7
+
     def __init__(
         self,
         frames,
@@ -894,7 +896,7 @@ class JointProblem:
             bounds=(self.lower, self.upper),
             method="trf",
             loss="soft_l1",
-            f_scale=0.7,
+            f_scale=self.soft_l1_scale_px,
             x_scale="jac",
             max_nfev=max_nfev,
             ftol=1e-8,
@@ -904,6 +906,9 @@ class JointProblem:
             verbose=1,
         )
         self.x = result.x
+        # scipy's robust loss can rescale both cached arrays in place.
+        # Reports and uncertainty propagation need the raw final linearization.
+        self.cached_x = None
         final = self.evaluate(self.x)[0]
         report = {
             "success": bool(result.success),

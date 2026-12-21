@@ -233,17 +233,35 @@ class PlanarJointProblem(b.JointProblem):
         ]
         return poses, shapes, placements, cameras
 
+    def _corner_derivatives(self, x, shapes):
+        local = {mid: self.measured_shapes.get(mid, self.shape_points)(shape, True)
+                 for mid, shape in shapes.items()}
+        marker_dr = {}
+        for mid, section in self.marker_slices.items():
+            dr = cv2.Rodrigues(x[section][:3])[1].reshape(3, 3, 3)
+            marker_dr[mid] = np.einsum("arc,nc->nra", dr, local[mid][0])
+        return local, marker_dr
+
+    def corner_jacobian(self):
+        """Map the geometry prefix of x to sorted reference-frame XYZ corners."""
+        poses, shapes, _, _ = self.unpack(self.x)
+        local, marker_dr = self._corner_derivatives(self.x, shapes)
+        size = max(s.stop for s in self.shape_slices.values())
+        jac = np.zeros((len(shapes), 4, 3, size))
+        for i, mid in enumerate(sorted(shapes)):
+            if mid in self.marker_slices:
+                section = self.marker_slices[mid]
+                jac[i, :, :, section.start : section.start + 3] = marker_dr[mid]
+                jac[i, :, :, section.start + 3 : section.stop] = np.eye(3)
+            jac[i, :, :, self.shape_slices[mid]] = poses[mid][:3, :3] @ local[mid][1]
+        return jac.reshape(-1, size)
+
     def evaluate(self, x):
         if self.cached_x is not None and np.array_equal(x, self.cached_x):
             return self.cached
         poses, shapes, placements, cameras = self.unpack(x)
-        local = {mid: self.measured_shapes.get(mid, self.shape_points)(shape, True)
-                 for mid, shape in shapes.items()}
+        local, marker_dr = self._corner_derivatives(x, shapes)
         world = {mid: b.transform(poses[mid], q[0]) for mid, q in local.items()}
-        marker_dr = {
-            mid: cv2.Rodrigues(x[s][:3])[1].reshape(3, 3, 3)
-            for mid, s in self.marker_slices.items()
-        }
         group_dr = {
             key: cv2.Rodrigues(x[s][:3])[1].reshape(3, 3, 3)
             for key, s in self.group_slices.items()
@@ -252,6 +270,7 @@ class PlanarJointProblem(b.JointProblem):
         cols = []
         data = []
         residuals = []
+        self.frame_sizes = []
         offset = 0
 
         def add(start, section, values):
@@ -276,6 +295,7 @@ class PlanarJointProblem(b.JointProblem):
                 points, b.vector(camera)[:3], camera[:3, 3], self.k, self.d
             )
             residuals.append((pixels.reshape(-1, 2) - measured).ravel())
+            self.frame_sizes.append(len(residuals[-1]))
             if i in self.camera_slices:
                 add(offset, self.camera_slices[i], jac[:, :6])
             jp = jac[:, 3:6].reshape(-1, 2, 3)
@@ -292,11 +312,10 @@ class PlanarJointProblem(b.JointProblem):
                 )
                 jpm = jpc @ placement[:3, :3]
                 if mid in self.marker_slices:
-                    drm = np.einsum("arc,nc->nra", marker_dr[mid], local[mid][0])
                     add(
                         offset + begin * 2,
                         self.marker_slices[mid],
-                        np.concatenate([jpm @ drm, jpm], axis=2),
+                        np.concatenate([jpm @ marker_dr[mid], jpm], axis=2),
                     )
                 add(
                     offset + begin * 2,

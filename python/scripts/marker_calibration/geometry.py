@@ -38,7 +38,7 @@ def connected(views, marker_ids, reference):
             return found
 
 
-def marker_pose_consensus(corners, geometry, camera, seed=None):
+def marker_pose_consensus(corners, geometry, camera, seed=None, *, with_inliers=False):
     """Fit the pose on PnP inliers, then measure RMS over all four corners per ID."""
     ids = tuple(sorted(corners))
     points = np.concatenate([geometry[mid] for mid in ids]).astype(np.float64)
@@ -84,7 +84,7 @@ def marker_pose_consensus(corners, geometry, camera, seed=None):
             score = (int(np.count_nonzero(rms < limit)), int(np.count_nonzero(distances < limit)),
                      -float(np.mean(np.minimum(rms, limit))))
             if best is None or score > best[0]:
-                best = (score, pose, dict(zip(ids, rms.tolist())))
+                best = (score, pose, dict(zip(ids, rms.tolist())), inliers)
         return best
 
     best = refine(candidates)
@@ -116,17 +116,19 @@ def marker_pose_consensus(corners, geometry, camera, seed=None):
         if (joint is not None and joint[0][0] == len(ids)
                 and sum(e**2 for e in joint[2].values()) < sum(e**2 for e in best[2].values())):
             best = joint
-    return None if best is None else (best[1], best[2])
+    if best is None:
+        return None
+    return best[1:] if with_inliers else best[1:3]
 
 
-def filter_view_markers(corners, geometry, camera, seed=None):
+def filter_view_markers(corners, geometry, camera, seed=None, *, with_inliers=False):
     """Test each possible single-ID removal and refit before the next decision."""
     retained = dict(corners)
     rejected = []
     solution = None
     while len(retained) >= 2:
         if solution is None:
-            solution = marker_pose_consensus(retained, geometry, camera, seed)
+            solution = marker_pose_consensus(retained, geometry, camera, seed, with_inliers=with_inliers)
         if solution is not None and all(
             rms < MARKER_OBSERVATION_LIMIT_PX for rms in solution[1].values()
         ):
@@ -137,7 +139,7 @@ def filter_view_markers(corners, geometry, camera, seed=None):
         if len(retained) > 2:
             for mid in retained:
                 trial = {key: value for key, value in retained.items() if key != mid}
-                fitted = marker_pose_consensus(trial, geometry, camera, pose)
+                fitted = marker_pose_consensus(trial, geometry, camera, pose, with_inliers=with_inliers)
                 if fitted is not None:
                     rms = np.asarray(list(fitted[1].values()))
                     valid = rms < MARKER_OBSERVATION_LIMIT_PX

@@ -115,6 +115,7 @@ def target_images(session, metadata, targets):
 def solve_targets(session, metadata, config, camera, measured, output, views, dropped, rejected):
     from .checkerboard_geometry import fit_board_geometry, prepare_board_views
     from .geometry import MIN_EXPORT_MARKER_IMAGES
+    from .geometry_covariance import save_corner_covariance
 
     batch = config.get('targets')
     accepted = target_images(session, metadata, batch) if batch else None
@@ -179,6 +180,12 @@ def solve_targets(session, metadata, config, camera, measured, output, views, dr
             print(f'几何文件可导出。诊断检查结果见 {quality.name}。', flush=True)
         save_geometry(destination, geometry, ref, target, optimization_method=method,
                       optics=config.get('_applied_optics'))
+        if 'corner_covariance_mm2' in report:
+            covariance = np.asarray(report['corner_covariance_mm2'])
+            save_corner_covariance(destination, geometry, covariance)
+            rms = np.sqrt(covariance.diagonal().reshape(-1, 4, 3).sum(axis=2).mean(axis=1))
+            print('几何角点局部标准差（三维，mm） ' +
+                  '，'.join(f'ID {mid} {value:.4f}' for mid, value in zip(sorted(geometry), rms)), flush=True)
         results[ref] = str(destination)
         summaries[ref]['geometry'] = destination.name
         print(f'Reference ID: {ref}; marker edges (mm): {marker_edge_lengths(geometry)}', flush=True)

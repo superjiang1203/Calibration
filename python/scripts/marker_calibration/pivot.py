@@ -12,8 +12,10 @@ import yaml
 from scipy.optimize import least_squares
 
 from .geometry import MARKER_OBSERVATION_LIMIT_PX, filter_view_markers, marker_pose_consensus
+from .geometry_covariance import load_corner_covariance
 from .marker_io import create_detector, detect, load_camera, marker_edge_lengths
 from .optical_corners import session_optics
+from .pivot_uncertainty import pose_model, select_fit
 
 
 MAX_PIVOT_TRAIN_RMS_MM = 0.5
@@ -72,7 +74,7 @@ def marker_holdout(observed, geometry, camera, threshold):
 
 
 def capture_poses(paths, geometry, camera, detector, threshold=MARKER_OBSERVATION_LIMIT_PX,
-                  diagnostics=None, measurements=None, optics=None):
+                  diagnostics=None, measurements=None, optics=None, pose_models=None, shared=False):
     accepted, rejected = [], []
     # The support threshold is only for the independent leave-one-marker check.
     # Frame selection always uses the same strict per-ID rule as geometry BA.
@@ -109,14 +111,22 @@ def capture_poses(paths, geometry, camera, detector, threshold=MARKER_OBSERVATIO
         if diagnostics is not None and len(observed) >= 3:
             diagnostics.extend(dict(item, image=path.name) for item in
                                marker_holdout(observed, geometry, camera, threshold))
-        retained, solution, exclusions = filter_view_markers(observed, geometry, camera)
+        retained, solution, exclusions = filter_view_markers(
+            observed, geometry, camera, with_inliers=pose_models is not None)
         record.update(ids=sorted(retained), rejected_markers=exclusions)
         if solution is None:
             rejected.append(dict(record, reason="no PnP consensus with two IDs"))
             print(f"  PnP: rejected IDs={sorted(observed.keys() - retained.keys())}; "
                   "fewer than two consistent markers.", flush=True)
             continue
-        pose, marker_rms = solution
+        pose, marker_rms = solution[:2]
+        if pose_models is not None:
+            try:
+                pose_models.append(pose_model(pose[:3, :3], pose[:3, 3], retained, solution[2],
+                                              camera, geometry, shared=shared))
+            except (ValueError, np.linalg.LinAlgError, cv2.error) as error:
+                print(f"{path.name} 无法估计 PnP 协方差。{error}", flush=True)
+                pose_models.append(None)
         rms = float(np.sqrt(np.mean(np.square(list(marker_rms.values())))))
         record.update(rms_px=rms, marker_rms_px=marker_rms)
         accepted.append((pose[:3, :3], pose[:3, 3], record))
@@ -354,9 +364,12 @@ def main(argv=None):
         print(f"ArUco grid fit: {optics['lens']}, F/{optics['f_number']:g}", flush=True)
     holdout = []
     measurements = {} if args.imu_mount else None
+    # An IMU-constrained pose has a different Jacobian than optical PnP.
+    pose_models = None if args.imu_mount else []
+    covariance = None if args.imu_mount else load_corner_covariance(args.geometry, geometry)
     train, train_rejected = capture_poses(
         paths_train, geometry, camera, detector, diagnostics=holdout, measurements=measurements,
-        optics=optics,
+        optics=optics, pose_models=pose_models, shared=covariance is not None,
     )
     test, test_rejected = capture_poses(
         paths_test, geometry, camera, detector, diagnostics=holdout, measurements=measurements,
@@ -447,14 +460,30 @@ def main(argv=None):
         print(f"Error: {reason}", flush=True)
         return 1
     rotations, translations, _ = zip(*train)
+    rotations, translations = np.asarray(rotations), np.asarray(translations)
     try:
-        offset, center, singular = solve_pivot(
-            np.asarray(rotations),
-            np.asarray(translations),
-            MAX_PIVOT_TRAIN_RMS_MM,
-        )
+        offset, center, singular = solve_pivot(rotations, translations, MAX_PIVOT_TRAIN_RMS_MM)
     except ValueError as error:
         parser.error(str(error))
+    weighting = None
+    if pose_models is not None:
+        baseline = np.r_[offset, center]
+        if all(model is not None for model in pose_models):
+            fit, weighting = select_fit(rotations, translations, pose_models, covariance, baseline,
+                                        solve_pivot, MAX_PIVOT_TRAIN_RMS_MM)
+            offset, center = fit[:3], fit[3:]
+        else:
+            weighting = {"method": "baseline", "fallback": "missing_pose_covariance"}
+        labels = {"baseline": "原鲁棒解", "frame": "按帧加权", "directional": "按方向加权"}
+        source = "PnP + 几何" if covariance is not None else "仅 PnP"
+        print(f"纯视觉支点求解（{source}），训练组分段交叉检验", flush=True)
+        for key, value in weighting.get("training_cv_rms_mm", {}).items():
+            wins = weighting["better_blocks"].get(key)
+            comparison = "" if wins is None else f"，{wins}/{weighting['blocks']} 段优于原解"
+            print(f"  {labels[key]} {value:.4f} mm{comparison}", flush=True)
+        if "fallback" in weighting:
+            print("训练分段旋转覆盖不足或无法估计位姿协方差。", flush=True)
+        print(f"采用{labels[weighting['method']]}。", flush=True)
     report = {
         "geometry": str(args.geometry),
         "session": str(args.session) if args.session else None,
@@ -469,11 +498,16 @@ def main(argv=None):
         "max_train_rms_mm": MAX_PIVOT_TRAIN_RMS_MM,
         "max_validation_rms_mm": args.max_validation_rms_mm,
     }
+    if weighting is not None:
+        report["weighting"] = weighting
     for label, rows in (("train", train), ("validation", test)):
         if not rows:
             report[label] = {"rms_mm": None, "frames": []}
             continue
         errors = np.array([np.linalg.norm(r @ offset + t - center) for r, t, _ in rows])
+        if weighting is not None:
+            base_error = [r @ baseline[:3] + t - baseline[3:] for r, t, _ in rows]
+            weighting[f"baseline_{label}_rms_mm"] = float(np.sqrt(np.mean(np.sum(np.square(base_error), axis=1))))
         report[label] = {
             "rms_mm": float(np.sqrt(np.mean(errors**2))),
             "p95_mm": float(np.quantile(errors, 0.95)),
@@ -503,6 +537,9 @@ def main(argv=None):
     validation_text = f"{validation_rms:.3f} mm" if validation_rms is not None else "unavailable"
     print(f"Pivot RMS: train {report['train']['rms_mm']:.3f} mm ({len(train)} frames), "
           f"validation {validation_text} ({len(test)} frames), limits: train < {MAX_PIVOT_TRAIN_RMS_MM:g} mm, validation < {args.max_validation_rms_mm:g} mm.", flush=True)
+    if weighting is not None and validation_rms is not None:
+        print(f"相同验证帧三维 RMS，原算法 {weighting['baseline_validation_rms_mm']:.4f} mm，"
+              f"当前方案 {validation_rms:.4f} mm。", flush=True)
     if not report["export_allowed"]:
         print("Training RMS must be below the limit to export tip_offset.", flush=True)
         return 1

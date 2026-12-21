@@ -62,6 +62,7 @@ def fit_board_geometry(views, ids, marker, board, camera, options, measured=None
         MARKER_OBSERVATION_LIMIT_PX, MIN_EXPORT_MARKER_IMAGES,
         connected, filter_view_markers, marker_pose_consensus, validate_held_markers,
     )
+    from .geometry_covariance import estimate_corner_covariance
     from .planar import MeasuredQuadrilateral, PlanarJointProblem, errors, equal_edge_shape
 
     model = "measured_edges" if measured is not None else "square"
@@ -285,6 +286,11 @@ def fit_board_geometry(views, ids, marker, board, camera, options, measured=None
         "dropped_frames": dropped, "rejected_markers": rejected,
         "training_observations": training, "validation_observations": validation,
     }
+    if checks["solver_converged"] and checks["dimension_bounds_inactive"]:
+        try:
+            report["corner_covariance_mm2"] = estimate_corner_covariance(problem).tolist()
+        except (ValueError, RuntimeError, np.linalg.LinAlgError) as error:
+            print(f"导航棒 {reference} 无法估计几何协方差，仍保留几何结果。{error}", flush=True)
     return points, {}, reference, report
 
 
