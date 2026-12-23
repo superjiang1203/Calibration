@@ -174,7 +174,7 @@ const inputs = {
     marker_dictionary: ['Marker 识别', ''],
     frame: ['测试帧保存路径', 'output/vcamera_test.png'],
     camera: ['采集相机', ''],
-    stereo_rig: ['双大恒内外参目录', 'output/…/（同一次双目标定的结果目录）'],
+    stereo_rig: ['Galaxy Stereo 内外参目录', 'output/…/（同一次双目标定的结果目录）'],
     stereo_right: ['右相机内参 YAML', '两侧均留空可自动估计'],
     camera_intrinsics: ['所选相机的内参 YAML（执行主机）', 'output/…/intrinsics.yml'],
     factory_output: ['出厂内参保存路径', 'output/vcamera_factory.yml'],
@@ -312,7 +312,7 @@ function renderPanel() {
         ? [...fields, 'imu_port', ...(selected === 'imu_calibration' ? ['session'] : [])]
         : directDetection ? fields.filter(key => !['geometry', 'intrinsics', 'tracking_imu_mount', 'tracking_imu_mode', 'imu_port'].includes(key))
         : previewTracking && !previewEkf ? fields.filter(key => !['tracking_imu_mount', 'imu_port'].includes(key)) : fields;
-    const actions = dualPreview ? [['capture', '打开双目追踪', 'geometry', 'stereo_rig']] : factoryMode
+    const actions = dualPreview ? [['capture', '仅预览双机'], ['capture', '打开双目追踪', 'geometry', 'stereo_rig']] : factoryMode
         ? [['capture', '打开 RGB 预览'], ['factory', '读取出厂内参', 'factory_output']]
         : useFactoryImu ? [['preview', mode.actions[0][1], 'geometry']] : mode.actions;
     byId('modeTitle').textContent = nav.find(button => button.dataset.mode === selected).textContent;
@@ -326,7 +326,7 @@ function renderPanel() {
         : selectedCamera === 'vcamera' && (cameraOverride || useFactoryImu) ? mode.help + ' Vcamera 内参由 SDK 自动读取。' : mode.help;
     if (pairPreset || dualPreview || cameraOverride === 'galaxy_pair') {
         byId('modeHelp').textContent = (pairPreset ? '固定支架，拍摄 11×8 内角点、35 mm 棋盘。两侧内参可同时指定或同时留空。'
-            : dualPreview ? '用同一套内外参联合求解两幅图的位姿，坐标以左相机为准。'
+            : dualPreview ? '仅预览双机无需标定文件。追踪时填写双目结果目录和几何 YAML，位姿以左相机为准。'
             : '两侧须同时看清棋盘和同名 Marker。每组内保持导航棒与棋盘的相对位置不变。')
             + ' 核对左、右设备顺序。主机收帧配对不保证曝光同步，请停稳后拍摄。';
     }
@@ -358,6 +358,10 @@ function renderPanel() {
                 ? title.replace('本机', '') : previewTracking ? trackingTitle : title;
         const name = document.createElement('span');
         name.textContent = selected === 'marker' && key === 'calibration_dir' ? '验证用几何 YAML 或目录' : shortLabels[key] || fieldTitle;
+        if (selected === 'galaxy' && key === 'camera') {
+            name.textContent = '相机数量';
+            field.setAttribute('aria-label', '相机数量');
+        }
         if (stereoCamera) {
             name.textContent = pairPreset ? title : 'Galaxy 内参 YAML';
             label.hidden = stereoPresets[stereoKey()] === null;
@@ -370,7 +374,7 @@ function renderPanel() {
             select.setAttribute('aria-label', '双目组合');
             for (const path of Object.keys(stereoPresets)) {
                 const name = path.split('/').pop().replace('.json', '');
-                select.add(new Option(name === 'galaxy_pair' ? '双大恒 · 水平' : name.replaceAll('_', ' '), path));
+                select.add(new Option(name === 'galaxy_pair' ? 'Galaxy Stereo' : name.replaceAll('_', ' '), path));
             }
             select.add(new Option('自定义配置', ''));
             select.value = Object.hasOwn(stereoPresets, stereoKey()) ? stereoKey() : '';
@@ -405,9 +409,9 @@ function renderPanel() {
         }
         if (key === 'camera') {
             const defaultName = ['marker', 'pivot'].includes(selected) ? '使用任务配置' : 'Galaxy 灰度';
-            field.add(new Option(defaultName, ''));
+            field.add(new Option(selected === 'galaxy' ? '单机 · Galaxy' : defaultName, ''));
             if (['marker', 'pivot'].includes(selected)) field.add(new Option('Galaxy 灰度', 'galaxy'));
-            if (['marker', 'galaxy'].includes(selected)) field.add(new Option('双大恒 · 水平', 'galaxy_pair'));
+            if (['marker', 'galaxy'].includes(selected)) field.add(new Option(selected === 'galaxy' ? '双机 · Galaxy Stereo' : 'Galaxy Stereo', 'galaxy_pair'));
             if (selected !== 'galaxy') field.add(new Option('Vcamera RGB', 'vcamera'));
         } else if (key === 'imu_source') {
             field.add(new Option('ICM42670 / JY931', 'icm42670'));

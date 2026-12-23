@@ -519,7 +519,7 @@ def _capture_session(config, session, camera, resume, view):
         metadata.update(stereo=dict(max_pair_delta_ms=limit_ms, timestamp_basis="host_receive",
                                     source=str(rig.folder)),
                         sensors=[dict(s, image_directory=s["label"]) for s in profile["sensors"]])
-        view.log(f"双大恒 · 基线 {np.linalg.norm(rig.transform[:3, 3]):.2f} mm · 主机收帧差 ≤ {limit_ms:g} ms。请停稳后保存。")
+        view.log(f"Galaxy Stereo · 基线 {np.linalg.norm(rig.transform[:3, 3]):.2f} mm · 主机收帧差 ≤ {limit_ms:g} ms。请停稳后保存。")
         other_detector = create_detector(config['marker']['dictionary'], preview=True)
         other_labels = StableLabels()
     if resume:

@@ -407,11 +407,11 @@ class Studio:
             if bool(frame) != (mode == "vcamera" and command == "frame"):
                 raise ValueError("保存测试帧需要指定 PNG 路径")
             if stereo_right is not None and (mode != "stereo" or not camera_intrinsics):
-                raise ValueError("双大恒外参需要成对设置左右内参。")
+                raise ValueError("Galaxy Stereo 外参需要成对设置左右内参。")
             if camera == "galaxy_pair":
                 if not ((mode == "marker" and not offline and camera_intrinsics) or
-                        (mode == "galaxy" and tracking and geometry and intrinsics and not tracking_imu_mount)):
-                    raise ValueError("双大恒需要成套的内外参结果目录，追踪时还需指定几何 YAML。")
+                        (mode == "galaxy" and tracking and not marker_dictionary and not tracking_imu_mount)):
+                    raise ValueError("Galaxy Stereo 需要成套的内外参结果目录，追踪时还需指定几何 YAML。")
             elif camera is not None and (camera not in ("galaxy", "vcamera") or mode not in ("intrinsics", "marker", "pivot", "imu", "imu_calibration")):
                 raise ValueError("此任务不支持该相机选项")
             capture_override = mode in ("marker", "pivot") and command in ("run", "capture", "validate-marker") and camera is not None
@@ -478,6 +478,8 @@ class Studio:
                 entry = "python.scripts.calibrate"
                 profile = PREVIEW_PROFILES["vcamera"] if mode == "intrinsics" else self.config.get(mode, PREVIEW_PROFILES[mode])
                 arguments = ["capture", "--config", preset or profile, *location]
+                if camera == "galaxy_pair" and not geometry:
+                    arguments.extend(("--camera", camera))
                 if marker_dictionary:
                     arguments.extend(("--marker-dictionary", marker_dictionary))
                 if geometry:
@@ -574,7 +576,7 @@ class Studio:
                     self.logs.append(str(error))
             if tracking and self.recent:
                 options = {"preset": preset or profile, "marker_dictionary": marker_dictionary or "", "camera": camera or ""}
-                if not marker_dictionary:
+                if not marker_dictionary and (camera != "galaxy_pair" or geometry):
                     options.update(geometry=geometry or "", tracking_imu_mode="ekf" if tracking_imu_mount else "vision")
                     if intrinsics:
                         options["stereo_rig" if camera == "galaxy_pair" else "intrinsics"] = intrinsics

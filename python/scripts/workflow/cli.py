@@ -59,8 +59,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pivot-imu-mount", type=Path)
     parser.add_argument("--pivot-imu-port", default="auto")
     parser.add_argument("--stereo-galaxy", help="双目 Galaxy 内参 YAML，auto 恢复棋盘格估计")
-    parser.add_argument("--stereo-right", help="双大恒右内参 YAML 或 auto")
-    parser.add_argument("--tracking-rig", type=Path, help="双大恒内外参目录")
+    parser.add_argument("--stereo-right", help="Galaxy Stereo 右内参 YAML 或 auto")
+    parser.add_argument("--tracking-rig", type=Path, help="Galaxy Stereo 内外参目录")
     parser.add_argument("--tracking-intrinsics", type=Path)
     add_target_arguments(parser, PROJECT_ROOT)
     return parser
@@ -123,8 +123,12 @@ def main(argv=None) -> int:
         configured_mode = configured.get("mode")
         if args.tracking_rig and (args.tracking_intrinsics or args.tracking_imu_mount or not args.tracking_geometry):
             raise ValueError("双目预览需要几何 YAML，不能同时指定单目内参或 IMU。")
-        if args.camera == "galaxy_pair" and configured_mode != "marker_geometry":
-            raise ValueError("双大恒采集仅用于 Marker 几何标定。")
+        pair_preview = (args.camera == "galaxy_pair" and args.command == "capture"
+                        and configured.get("sensor_type") == "galaxy")
+        if pair_preview and (args.camera_intrinsics or args.marker_dictionary or args.tracking_intrinsics):
+            raise ValueError("双机预览无需单目内参或码字典。")
+        if args.camera == "galaxy_pair" and configured_mode != "marker_geometry" and not pair_preview:
+            raise ValueError("Galaxy Stereo 采集仅用于 Marker 几何标定。")
         if (args.stereo_galaxy is not None or args.stereo_right is not None) and (configured_mode != "sensor_extrinsics" or args.command not in ("capture", "run", "calibrate")):
             raise ValueError("--stereo-galaxy 仅适用于双目采集和标定。")
         if args.command == "validate-marker" and (configured_mode != "marker_geometry" or args.session):
@@ -150,7 +154,7 @@ def main(argv=None) -> int:
             raise ValueError("Tracking requires a Galaxy or Vcamera preview and a geometry YAML. Galaxy also requires intrinsics.")
         if args.tracking_imu_mount and not args.tracking_geometry:
             raise ValueError("IMU 辅助追踪需要指定含末端偏移的 --tracking-geometry。")
-        if args.camera and configured_mode not in ("marker_geometry", "marker_pivot"):
+        if args.camera and not pair_preview and configured_mode not in ("marker_geometry", "marker_pivot"):
             raise ValueError("相机切换用于 Marker 几何和竖轴采集。其他标定使用任务配置的传感器组合。")
         if configured_mode == "marker_pivot":
             from ..marker_calibration.pivot import run_configured
@@ -192,14 +196,15 @@ def main(argv=None) -> int:
             from ..marker_calibration.live_tracking import LiveMarkerDetection
 
             config["live_tracking"] = LiveMarkerDetection(args.marker_dictionary)
-        elif args.tracking_rig:
+        elif args.tracking_rig or pair_preview:
             from ..marker_calibration.stereo_tracking import StereoTracking
             from ..stereo_calibration.rig import StereoRig, pair_profile
 
             profile = pair_profile()
             config.update(sensors=profile["sensors"], capture=profile["capture"])
-            config["live_tracking"] = StereoTracking(
-                session_path(args.tracking_geometry), StereoRig.load(session_path(args.tracking_rig)))
+            if args.tracking_rig:
+                config["live_tracking"] = StereoTracking(
+                    session_path(args.tracking_geometry), StereoRig.load(session_path(args.tracking_rig)))
         elif args.tracking_geometry:
             from ..marker_calibration.live_tracking import LiveTracking
 

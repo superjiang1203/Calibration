@@ -288,7 +288,7 @@ def load_config(path: Path | str | None = None, *, stereo_galaxy=None, stereo_ri
         if mode != "sensor_extrinsics" or len(galaxy) != len(paths):
             raise ValueError("请为每台 Galaxy 指定内参或选择一起估计。")
         if "auto" in paths and set(paths) != {"auto"}:
-            raise ValueError("双大恒内参需同时指定或同时自动估计。")
+            raise ValueError("Galaxy Stereo 内参需同时指定或同时自动估计。")
         fixed = _object(calibration.get("fixed_intrinsics", {}), "calibration.fixed_intrinsics")
         for sensor, path in zip(galaxy, paths):
             label = sensor["label"]

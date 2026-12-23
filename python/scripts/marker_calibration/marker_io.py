@@ -205,7 +205,7 @@ def select_capture_camera(config, vendor, intrinsics):
     if vendor == "galaxy_pair":
         from ..stereo_calibration.rig import FILES, StereoRig, pair_profile
         if not intrinsics:
-            raise ValueError("双大恒几何采集需要指定双目外参结果目录。")
+            raise ValueError("Galaxy Stereo 几何采集需要指定双目外参结果目录。")
         rig = StereoRig.load(PROJECT_ROOT / intrinsics)
         profile = pair_profile()
         config.update(rig=rig, sensor=profile["sensors"][0], stereo_profile=profile,

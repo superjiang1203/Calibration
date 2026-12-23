@@ -17,7 +17,7 @@ def pair_profile():
 
     profile = load_config("configs/extrinsics/galaxy_pair.json", capture_only=True)
     if tuple(s["label"] for s in profile["sensors"]) != LABELS:
-        raise ValueError("双大恒配置必须按 galaxy_left、galaxy_right 排列。")
+        raise ValueError("Galaxy Stereo 配置必须按 galaxy_left、galaxy_right 排列。")
     return profile
 
 
@@ -65,7 +65,7 @@ class StereoRig:
         if folder.name == PAIR:
             folder = folder.parent
         if not all((folder / name).is_file() for name in FILES):
-            raise ValueError(f"请指定双大恒标定结果目录，需要左右内参和 {PAIR}。")
+            raise ValueError(f"请指定 Galaxy Stereo 标定结果目录，需要左右内参和 {PAIR}。")
         cameras = [load_camera(folder / f) for f in FILES[:2]]
         transform, _ = _transform(folder / PAIR)
         rig = cls(cameras, transform)
@@ -78,7 +78,7 @@ class StereoRig:
                 if not node.empty() and not np.allclose(node.mat(), rig.rect[key], atol=1e-5):
                     raise ValueError("双目内外参不匹配，请使用同一批标定结果。")
             if fs.getNode("validation_status").string() == "not_performed":
-                print("双大恒外参仅使用训练组，未进行独立验证。", flush=True)
+                print("Galaxy Stereo 外参仅使用训练组，未进行独立验证。", flush=True)
         finally:
             fs.release()
         rig.folder = folder

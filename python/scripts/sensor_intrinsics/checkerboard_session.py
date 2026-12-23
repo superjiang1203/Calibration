@@ -72,7 +72,7 @@ def _capture_session(config, session_path, view):
     if dual:
         from ..sensor_capture.preview_frames import PairedFrames
         view.host_pair_limit_ms = settings["max_pair_delta_ms"]
-        view.log(f"双大恒并行取帧，主机收帧差 ≤ {settings['max_pair_delta_ms']} ms，非硬件同步。拍摄时请停稳。")
+        view.log(f"Galaxy Stereo 并行取帧，主机收帧差 ≤ {settings['max_pair_delta_ms']} ms，非硬件同步。拍摄时请停稳。")
     elif config['mode'] == 'sensor_extrinsics':
         if shared_ir:
             view.log(f"双红外按设备帧时间戳配对，允许差值 ≤ {settings['max_pair_delta_ms']} ms。")
