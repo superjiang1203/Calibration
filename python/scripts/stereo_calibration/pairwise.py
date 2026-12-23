@@ -721,7 +721,18 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                                 "stage": "外参拟合" if view["split"] == "training" else "外参留出验证",
                                 "message": "曝光同步无法确认；该配对要求棋盘和相机保持静止"})
                     print(f"{left} -> {right}: WARNING: {warning}")
+                from .rig import epipolar_errors, rectify
+                models = [dict(matrix=c["camera_matrix"], distortion=c["distortion_coefficients"],
+                               image_size=c["image_size"]) for c in pair_cameras]
+                rect = rectify(*models, transform)
+                gaps = np.concatenate([epipolar_errors(view["left"].corners, view["right_corners"],
+                                                        models, rect) for view in ordered])
+                epi = float(np.sqrt(np.mean(gaps**2)))
+                direction = "水平视差，同行偏差" if rect["disparity_axis"] == "horizontal" else "垂直视差，同列偏差"
+                print(f"基线 {baseline:.3f} mm，{direction}训练 RMS {epi:.4f} px", flush=True)
+                pair_result.update(disparity_axis=rect["disparity_axis"], epipolar_rms_px=epi)
                 outputs.append((output_dir / f"pair_{left}_to_{right}_extrinsics.yml", {
+                    **rect, "training_epipolar_rms_px": epi,
                     "R": np.asarray(transform[:3, :3], np.float64).reshape(3, 3),
                     "T": np.asarray(transform[:3, 3:], np.float64).reshape(3, 1), "baseline_mm": baseline}))
                 result["passed"] = result["passed"] and passed

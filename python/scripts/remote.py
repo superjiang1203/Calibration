@@ -138,12 +138,15 @@ def run_workflow(args, root, *, marker=False):
         ("--tracking-imu-mount", getattr(args, "tracking_imu_mount", None)),
         ("--pivot-geometry", getattr(args, "pivot_geometry", None)),
         ("--pivot-imu-mount", getattr(args, "pivot_imu_mount", None)),
+        ("--tracking-rig", getattr(args, "tracking_rig", None)),
         ("--tracking-intrinsics", getattr(args, "tracking_intrinsics", None)),
     ):
         if value is not None:
             command_args.extend((flag, remote_path(value, root)))
     if galaxy := getattr(args, "stereo_galaxy", None):
         command_args.extend(("--stereo-galaxy", "auto" if galaxy == "auto" else remote_path(Path(galaxy), root)))
+    if right := getattr(args, "stereo_right", None):
+        command_args.extend(("--stereo-right", "auto" if right == "auto" else remote_path(Path(right), root)))
     script = "calibrate_marker.py" if marker else "calibrate.py"
     if getattr(args, "tracking_imu_mount", None):
         command_args.extend(("--tracking-imu-port", args.tracking_imu_port))

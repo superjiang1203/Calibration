@@ -67,8 +67,13 @@ def _capture_session(config, session_path, view):
         'sensor_extrinsics': '双目外参 · 相机采集',
         'camera_preview': '实时相机预览',
     }[config['mode']]
+    dual = len(sensors) == 2 and all(s['sensor_type'] == 'galaxy' for s in sensors)
     shared_ir = len(sensors) == 2 and all(s['sensor_type'] == 'orbbec' and s['stream'].startswith('ir_') for s in sensors) and sensors[0]['sensor_index'] == sensors[1]['sensor_index']
-    if config['mode'] == 'sensor_extrinsics':
+    if dual:
+        from ..sensor_capture.preview_frames import PairedFrames
+        view.host_pair_limit_ms = settings["max_pair_delta_ms"]
+        view.log(f"双大恒并行取帧，主机收帧差 ≤ {settings['max_pair_delta_ms']} ms，非硬件同步。拍摄时请停稳。")
+    elif config['mode'] == 'sensor_extrinsics':
         if shared_ir:
             view.log(f"双红外按设备帧时间戳配对，允许差值 ≤ {settings['max_pair_delta_ms']} ms。")
         else:
@@ -82,7 +87,7 @@ def _capture_session(config, session_path, view):
     tracking = config.get('live_tracking')
     ekf = getattr(tracking, 'ekf', None)
     tracking_active = view.tracking_enabled = view.tracking_available = tracking is not None
-    has_tip = getattr(tracking, 'tip', None) is not None
+    has_tip = not dual and getattr(tracking, 'tip', None) is not None
     view.tip_roi_enabled = tracking_active and has_tip
     tracking_error = None
     arrivals = deque()
@@ -138,7 +143,20 @@ def _capture_session(config, session_path, view):
                 continue
             acquisition_fps = None
             read_started = time.monotonic()
-            if threaded_preview:
+            if dual:
+                if reader is None:
+                    reader = PairedFrames(adapters, settings['timeout_ms'])
+
+                images, timestamps, delta_ms = reader.read(
+                    settings['max_pair_delta_ms'], lambda key, error: failed.append((key, error)))
+                synchronized = False
+                view.host_pair_delta_ms = delta_ms
+                if failed:
+                    reader.close()
+                    reader = None
+                    view.drop_source(adapters, *failed.pop())
+                    continue
+            elif threaded_preview:
                 adapter, group = adapters[0]
                 if reader is None:
                     reader = PreviewFrames(adapter, settings['timeout_ms'])
@@ -184,12 +202,32 @@ def _capture_session(config, session_path, view):
                 view.refresh_controls(adapters)
                 failed.clear()
             view.pair_ready = all(label in images for label in labels)
-            if view.pair_ready and synchronized:
+            if view.pair_ready and (synchronized or dual):
                 delta_ms = abs(timestamps[labels[1]] - timestamps[labels[0]]) / 1000
                 view.pair_ready = delta_ms <= settings['max_pair_delta_ms']
-            metadata['capture_mode'] = ('single_camera' if not pattern else
+            metadata['capture_mode'] = ('host_paired_galaxy' if dual else 'single_camera' if not pattern else
                                         'synchronized_ir' if synchronized else 'static_board_sequential_reads')
             detected = {}
+            tracking_ms = None
+            if preview_only and images:
+                processing_fps = update_rate(arrivals, received)
+                if not threaded_preview:
+                    acquisition_fps = (min((v for v in reader.fps.values() if v is not None), default=None)
+                                       if dual else processing_fps)
+            if dual and tracking is not None:
+                if view.pair_ready and view.tracking_enabled:
+                    started = time.perf_counter()
+                    try:
+                        tracking.process([images[key] for key in labels])
+                        tracking_error = None
+                    except (ValueError, RuntimeError, cv2.error, np.linalg.LinAlgError) as error:
+                        tracking.reset()
+                        if str(error) != tracking_error:
+                            tracking_error = str(error)
+                            view.log(f'双目追踪失败，{error}')
+                    tracking_ms = (time.perf_counter() - started) * 1000
+                else:
+                    tracking.reset()
             for label in labels:
                 image = images.get(label)
                 name = f'Sensor calibration: {label}'
@@ -203,13 +241,9 @@ def _capture_session(config, session_path, view):
                     preview = np.zeros((200, 480), np.uint8)
                     cv2.putText(preview, 'No frame received', (15, 60), cv2.FONT_HERSHEY_SIMPLEX, .7, 255, 2)
                 elif not pattern:
-                    processing_fps = update_rate(arrivals, received)
-                    if not threaded_preview:
-                        acquisition_fps = processing_fps
                     display = image if image.dtype == np.uint8 else prepare_gray8(image)
                     preview, _ = preview_image(display, settings['preview_max_width'], settings['preview_max_height'],
                                                interpolation=cv2.INTER_LINEAR if threaded_preview else cv2.INTER_AREA)
-                    tracking_ms = None
                     tip_roi = None
                     enabled = view.tracking_enabled
                     if enabled != tracking_active:
@@ -217,7 +251,9 @@ def _capture_session(config, session_path, view):
                         if reset is not None:
                             reset()
                         tracking_active = enabled
-                    if enabled:
+                    if enabled and dual:
+                        preview = tracking.draw(labels.index(label), image, preview, delta_ms)
+                    elif enabled:
                         tracking_started = time.perf_counter()
                         try:
                             if reader is not None and not getattr(tracking, 'uses_yaml', True) and tracking.adapter is not reader.adapter:
@@ -271,6 +307,8 @@ def _capture_session(config, session_path, view):
                         draw_subpixel_corners(preview, corners * axis_scale)
                     split_name = 'fit' if metadata['capture_split'] == 'train' else 'verify'
                     text = f"{label}: {'found' if found else 'not found'} / {len(metadata['images'][label])} saved ({split_name})"
+                    if dual:
+                        text += " | waiting for pair" if delta_ms is None else f" | host dt {delta_ms:.1f} ms"
                     cv2.putText(preview, text, (15, 30), cv2.FONT_HERSHEY_SIMPLEX, .65, (180, 180, 180), 2)
                 view.show(name, preview)
             processed = time.monotonic()
@@ -299,14 +337,14 @@ def _capture_session(config, session_path, view):
                 names[label] = name
             written = time.monotonic()
             capture = {'images': names, 'detection_found': detected,
-                       'timestamp_basis': 'sensor_exposure' if synchronized else 'host_receive_or_device_mixed',
+                       'timestamp_basis': 'host_receive' if dual else 'sensor_exposure' if synchronized else 'host_receive_or_device_mixed',
                        'timestamps_us': {label: timestamps[label] for label in names}}
             if not preview_only:
                 capture['split'] = metadata['capture_split']
                 metadata['saved_views'].append(capture)
             if len(names) == 2:
                 # Compare device timestamps only within a synchronized IR pipeline.
-                capture['capture_delta_ms'] = abs(timestamps[labels[1]] - timestamps[labels[0]]) / 1000 if synchronized else None
+                capture['capture_delta_ms'] = delta_ms if (synchronized or dual) else None
                 metadata['pairs'].append(capture.copy())
             for entry in metadata['sensors']:
                 label = entry['label']
@@ -315,7 +353,8 @@ def _capture_session(config, session_path, view):
             for adapter, group in adapters:
                 for sensor in group:
                     entry = next(item for item in metadata['sensors'] if item['label'] == sensor['label'])
-                    with reader.device() if reader is not None else nullcontext():
+                    stream = reader.readers[sensor['label']] if dual else reader
+                    with stream.device() if stream is not None else nullcontext():
                         entry['capture_metadata'] = adapter.metadata(sensor['label']) if isinstance(adapter, OrbbecIRSource) else adapter.metadata()
                 if synchronized:
                     metadata.update(adapter.sdk_pair_metadata())

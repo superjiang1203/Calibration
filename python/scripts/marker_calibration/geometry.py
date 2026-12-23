@@ -171,7 +171,15 @@ def validate_held_markers(views, geometry, camera):
         for mid, measured in corners.items():
             measured = np.asarray(measured)
             support = {key: pixels for key, pixels in corners.items() if key != mid}
-            if len(support) == 1:
+            if "rig" in view:
+                from .stereo_tracking import fit_pose
+                # Exclude the held ID from BOTH eyes before estimating the pose.
+                fit = fit_pose(view["rig"], geometry, support, view["right_corners"],
+                               limit=MARKER_OBSERVATION_LIMIT_PX)
+                solution = None if fit is None else fit[:2]
+                if solution is not None:
+                    support = {key: support[key] for key in solution[1]}
+            elif len(support) == 1:
                 solution = marker_pose_consensus(support, geometry, camera)
             else:
                 support, solution, _ = filter_view_markers(support, geometry, camera)
@@ -182,6 +190,13 @@ def validate_held_markers(views, geometry, camera):
             points = geometry[mid]
             predicted = project(points, pose, camera)
             delta = np.linalg.norm(predicted - measured, axis=1)
+            positive = np.all(transform(pose, points)[:, 2] > 0)
+            if "rig" in view:
+                rig = view["rig"]
+                other = rig.transform @ pose
+                positive &= np.all(transform(other, points)[:, 2] > 0)
+                right = project(points, other, rig.cameras[1])
+                delta = np.r_[delta, np.linalg.norm(right - view["right_corners"][mid], axis=1)]
             if not np.isfinite(delta).all():
                 skipped.append(dict(info, id=mid, reason='nonfinite_projection'))
                 continue
@@ -189,7 +204,7 @@ def validate_held_markers(views, geometry, camera):
             planar = np.linalg.matrix_rank(supporting_points - supporting_points.mean(axis=0), tol=1e-3) < 3
             observations.append(dict(info, id=mid, measured=measured.tolist(), predicted=predicted.tolist(),
                                      corner_errors_px=delta.tolist(), rmse_px=float(np.sqrt(np.mean(delta**2))),
-                                     positive_depth=bool(np.all(transform(pose, points)[:, 2] > 0)),
+                                     positive_depth=bool(positive),
                                      support_ids=sorted(support), support_rmse_px=support_rms,
                                      support_pose_may_be_ambiguous=bool(planar)))
     return observations, skipped

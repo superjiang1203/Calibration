@@ -281,25 +281,7 @@ class PlanarJointProblem(b.JointProblem):
             cols.append(np.tile(np.arange(section.start, section.stop), len(values)))
             data.append(values.ravel())
 
-        for i, (r, camera) in enumerate(zip(self.frames, cameras)):
-            ids = sorted(mid for mid in r["markers"] if mid in poses)
-            placed = {
-                mid: b.transform(placements[r["group"], self.owner[mid]], world[mid])
-                for mid in ids
-            }
-            board_inliers = r.get("board_inliers", slice(None))
-            board_points = self.board[board_inliers]
-            points = np.concatenate([board_points, *[placed[mid] for mid in ids]])
-            measured = np.concatenate([r["board"][board_inliers], *[r["markers"][mid] for mid in ids]])
-            pixels, jac = cv2.projectPoints(
-                points, b.vector(camera)[:3], camera[:3, 3], self.k, self.d
-            )
-            residuals.append((pixels.reshape(-1, 2) - measured).ravel())
-            self.frame_sizes.append(len(residuals[-1]))
-            if i in self.camera_slices:
-                add(offset, self.camera_slices[i], jac[:, :6])
-            jp = jac[:, 3:6].reshape(-1, 2, 3)
-            begin = len(board_points)
+        def add_markers(offset, begin, jp):
             for mid in ids:
                 key = (r["group"], self.owner[mid])
                 placement = placements[key]
@@ -323,7 +305,43 @@ class PlanarJointProblem(b.JointProblem):
                     (jpm @ poses[mid][:3, :3]) @ local[mid][1],
                 )
                 begin += 4
+
+        for i, (r, camera) in enumerate(zip(self.frames, cameras)):
+            ids = sorted(mid for mid in r["markers"] if mid in poses)
+            placed = {
+                mid: b.transform(placements[r["group"], self.owner[mid]], world[mid])
+                for mid in ids
+            }
+            board_inliers = r.get("board_inliers", slice(None))
+            board_points = self.board[board_inliers]
+            points = np.concatenate([board_points, *[placed[mid] for mid in ids]])
+            measured = np.concatenate([r["board"][board_inliers], *[r["markers"][mid] for mid in ids]])
+            pixels, jac = cv2.projectPoints(
+                points, b.vector(camera)[:3], camera[:3, 3], self.k, self.d
+            )
+            residuals.append((pixels.reshape(-1, 2) - measured).ravel())
+            self.frame_sizes.append(len(residuals[-1]))
+            if i in self.camera_slices:
+                add(offset, self.camera_slices[i], jac[:, :6])
+            jp = jac[:, 3:6].reshape(-1, 2, 3)
+            add_markers(offset, len(board_points), jp)
             offset += len(points) * 2
+            if "rig" in r:
+                # The right exposure shares every parameter with the left one.
+                # Chain its pixel derivative through the fixed left -> right rotation.
+                rig = r["rig"]
+                mask = r["right_board_inliers"]
+                right_points = np.concatenate([self.board[mask], *[placed[mid] for mid in ids]])
+                measured = np.concatenate([r["right_board"][mask], *[r["right_corners"][mid] for mid in ids]])
+                section = self.camera_slices.get(i)
+                pixels, jp, jpose = rig.project_right(
+                    right_points, camera, x[section][:3] if section is not None else None)
+                residuals.append((pixels - measured).ravel())
+                self.frame_sizes[-1] += len(residuals[-1])
+                if section is not None:
+                    add(offset, section, jpose)
+                add_markers(offset, len(right_points) - 4 * len(ids), jp)
+                offset += 2 * len(right_points)
         residual = np.concatenate(residuals)
         jacobian = coo_matrix(
             (np.concatenate(data), (np.concatenate(rows), np.concatenate(cols))),
@@ -348,6 +366,13 @@ def errors(frames, points, placements, k, d, cameras=None, all_candidates=False)
             placed = b.transform(placements[r["group"], "C"], points[mid])
             prediction = b.project(placed, camera, k, d)
             delta = np.linalg.norm(prediction - np.asarray(pixels), axis=1)
+            positive = np.all(b.transform(camera, placed)[:, 2] > 0)
+            if "rig" in r:
+                rig = r["rig"]
+                right = rig.cameras[1]
+                positive &= np.all(b.transform(rig.transform @ camera, placed)[:, 2] > 0)
+                other = b.project(placed, rig.transform @ camera, right["matrix"], right["distortion"])
+                delta = np.r_[delta, np.linalg.norm(other - r["right_corners"][mid], axis=1)]
             result.append(
                 {
                     "image": r["image"],
@@ -359,9 +384,7 @@ def errors(frames, points, placements, k, d, cameras=None, all_candidates=False)
                     "predicted": prediction.tolist(),
                     "corner_errors_px": delta.tolist(),
                     "rmse_px": float(np.sqrt(np.mean(delta**2))),
-                    "positive_depth": bool(
-                        np.min(b.transform(camera, placed)[:, 2]) > 0
-                    ),
+                    "positive_depth": bool(positive),
                 }
             )
     return result

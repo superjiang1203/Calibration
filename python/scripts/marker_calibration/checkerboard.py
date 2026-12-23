@@ -465,6 +465,30 @@ def checked_board_pnp(points, measured, k, d, options):
     return None, None, quality
 
 
+def stereo_board_pose(board, pattern, pixels, left_pose, right_image, rig, options):
+    """Fit one board pose in the left frame and reject incompatible image pairs."""
+    from ..stereo_calibration.pairwise import _order_candidates
+
+    right = rig.cameras[1]
+    raw = detect_full_board(right_image, pattern)
+    if raw is None:
+        raise ValueError("右侧棋盘格未完整识别。")
+    pred = project(board, rig.transform @ left_pose, right["matrix"], right["distortion"])
+    right_pixels = min((u.reshape(-1, 2) for _, u in _order_candidates(raw, pattern)),
+                       key=lambda u: np.sum((u - pred)**2))
+    rp, mask, quality = checked_board_pnp(board, right_pixels, right["matrix"], right["distortion"], options)
+    if rp is None:
+        raise ValueError("右侧" + quality["reason"])
+
+    fit = rig.refine_pose(board, (pixels, right_pixels), vector(left_pose))
+    rms = np.sqrt(np.mean(np.sum(fit.fun.reshape(2, -1, 2)**2, axis=2), axis=1))
+    left = pose(fit.x)
+    if (not fit.success or not np.isfinite(rms).all() or max(rms) > board_rms_limit(options)
+            or any(np.any(transform(t, board)[:, 2] <= 0) for t in (left, rig.transform @ left))):
+        raise ValueError(f"双目棋盘不一致，左/右 RMS {rms[0]:.3f}/{rms[1]:.3f} px。请检查相机顺序、外参和同步。")
+    return left, right_pixels, mask
+
+
 def board_halfturn(board):
     """Map reversed corner indexing back to the original checkerboard basis."""
     rotation = np.diag([-1.0, -1.0, 1.0, 1.0])
@@ -569,6 +593,9 @@ def orient_boards(frames, board, k, d, *, poses_estimated=False):
                 if poses_estimated:
                     r["camera"] = r["camera"] @ halfturn
                     r["board_inliers"] = r["board_inliers"][::-1].copy()
+                    if "rig" in r:
+                        for name in ("right_board", "right_board_inliers"):
+                            r[name] = r[name][::-1].copy()
                 else:
                     r["camera"] = pnp(board, r["board"], k, d)
                 flipped.append(r["image"])
@@ -587,6 +614,15 @@ def triangulate(records, mid, k, d):
         ray /= np.linalg.norm(ray, axis=1)[:, None]
         rays.append(ray)
         centers.append(-camera[:3, :3].T @ camera[:3, 3])
+        if "rig" in r:
+            rig = r["rig"]
+            right = rig.cameras[1]
+            uv = np.asarray(r["right_corners"][mid], float)
+            xy = cv2.undistortPoints(uv.reshape(-1, 1, 2), right["matrix"], right["distortion"]).reshape(-1, 2)
+            pose_r = rig.transform @ camera
+            ray = np.c_[xy, np.ones(4)] @ pose_r[:3, :3]
+            rays.append(ray / np.linalg.norm(ray, axis=1)[:, None])
+            centers.append(-pose_r[:3, :3].T @ pose_r[:3, 3])
     rays = np.stack(rays)
     centers = np.stack(centers)
     points = []
@@ -656,6 +692,10 @@ def init_geometry(frames, tools, k, d, output=None, *, allow_unseeded_groups=Fal
                     [
                         (project(obj, r["camera"], k, d) - r["markers"][mid]).ravel()
                         for r in visible
+                    ] + [
+                        (project(obj, r["rig"].transform @ r["camera"], r["rig"].cameras[1]["matrix"],
+                                 r["rig"].cameras[1]["distortion"]) - r["right_corners"][mid]).ravel()
+                        for r in visible if "rig" in r
                     ]
                 )
 

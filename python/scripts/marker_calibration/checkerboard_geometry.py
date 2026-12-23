@@ -45,6 +45,14 @@ def prepare_board_views(views, marker, camera, options):
         if pose is None:
             dropped.append(dict(info, reason=quality["reason"], rms_px=quality["rmse_px"]))
             continue
+        if "rig" in view:
+            raw = cv2.imdecode(np.fromfile(view["right_image"], np.uint8), cv2.IMREAD_UNCHANGED)
+            try:
+                pose, rp, ri = b.stereo_board_pose(board, pattern, pixels, pose, raw, view["rig"], options)
+            except ValueError as error:
+                dropped.append(dict(info, reason=str(error)))
+                continue
+            view = dict(view, right_board=rp, right_board_inliers=ri)
         frames.append(dict(view, board=pixels, camera=pose, board_inliers=inliers))
     print(f'棋盘全角点 RMS 上限 {b.board_rms_limit(options):g} px，保留 {len(frames)}/{len(views)} 张。', flush=True)
     return board, frames, dropped
@@ -55,6 +63,21 @@ def calibrate_board_geometry(views, ids, marker, camera, options, measured=None)
     geometry, lengths, reference, report = fit_board_geometry(frames, ids, marker, board, camera, options, measured)
     report["dropped_frames"] = dropped + report["dropped_frames"]
     return geometry, lengths, reference, report
+
+
+def board_errors(frame, board, pose, camera):
+    """Per-eye board diagnostics in original pixels, using a single optimized pose."""
+    views = [("", pose, camera)]
+    if "rig" in frame:
+        rig = frame["rig"]
+        views.append(("right_", rig.transform @ pose, rig.cameras[1]))
+    for prefix, eye, model in views:
+        delta = b.project(board, eye, model["matrix"], model["distortion"]) - frame[prefix + "board"]
+        squared = np.sum(delta**2, axis=1)
+        mask = frame[prefix + "board_inliers"]
+        yield dict(image=frame[prefix + "image"], group=frame["group"], split=frame["split"],
+                   rmse_px=float(np.sqrt(np.mean(squared[mask]))),
+                   all_corners_rmse_px=float(np.sqrt(np.mean(squared))))
 
 
 def fit_board_geometry(views, ids, marker, board, camera, options, measured=None):
@@ -186,17 +209,35 @@ def fit_board_geometry(views, ids, marker, board, camera, options, measured=None
         for frame in train:
             image, group = frame["image"], frame["group"]
             pose = camera_map[image]
-            delta = b.project(board, pose, k, d) - frame["board"]
-            board_rms = float(np.sqrt(np.mean(np.sum(delta**2, axis=1))))
+            board_rms = np.max([row["all_corners_rmse_px"] for row in board_errors(frame, board, pose, camera)])
             if not np.isfinite(board_rms) or board_rms > b.board_rms_limit(options):
                 dropped.append({"image": image, "group": group, "split": "train",
                                 "reason": "checkerboard_rms_after_ba", "rms_px": board_rms if np.isfinite(board_rms) else None})
                 removed += len(frame["markers"])
                 continue
             group_pose = pose @ placements[group, "C"]
-            corners, solution, exclusions = filter_view_markers(
-                frame["markers"], points, camera, group_pose,
-            )
+            if "rig" in frame:
+                rig = frame["rig"]
+                right = rig.cameras[1]
+                # Both eyes must explain the same placement. Do not refit two
+                # independent monocular poses to hide a stereo inconsistency.
+                corners, errors_by_id, exclusions = {}, {}, []
+                for mid, measured in frame["markers"].items():
+                    xyz = b.transform(group_pose, points[mid])
+                    right_xyz = b.transform(rig.transform, xyz)
+                    dl = b.project(points[mid], group_pose, k, d) - measured
+                    dr = b.project(points[mid], rig.transform @ group_pose, right["matrix"],
+                                   right["distortion"]) - frame["right_corners"][mid]
+                    rms = float(np.sqrt(np.max([np.mean(np.sum(a*a, axis=1)) for a in (dl, dr)])))
+                    if rms < limit and np.all(xyz[:, 2] > 0) and np.all(right_xyz[:, 2] > 0):
+                        corners[mid], errors_by_id[mid] = measured, rms
+                    else:
+                        exclusions.append({"id": mid, "stereo_max_eye_rms_px": rms if np.isfinite(rms) else None})
+                solution = (group_pose, errors_by_id) if corners else None
+            else:
+                corners, solution, exclusions = filter_view_markers(
+                    frame["markers"], points, camera, group_pose,
+                )
             # A single face cannot independently validate its own PnP. Use the
             # shared placement constrained by all camera/board views in this group.
             if solution is None and len(corners) == 1:
@@ -231,13 +272,7 @@ def fit_board_geometry(views, ids, marker, board, camera, options, measured=None
     board_residuals = []
     for frame in train + test:
         pose = camera_map.get(frame["image"], frame["camera"])
-        delta = b.project(board, pose, k, d) - frame["board"]
-        squared = np.sum(delta**2, axis=1)
-        board_residuals.append({
-            "image": frame["image"], "group": frame["group"], "split": frame["split"],
-            "rmse_px": float(np.sqrt(np.mean(squared[frame["board_inliers"]]))),
-            "all_corners_rmse_px": float(np.sqrt(np.mean(squared))),
-        })
+        board_residuals.extend(board_errors(frame, board, pose, camera))
     worst_board = max(board_residuals, key=lambda observation: observation["rmse_px"])
     angles = {}
     for mid in ids:
@@ -245,8 +280,12 @@ def fit_board_geometry(views, ids, marker, board, camera, options, measured=None
         for frame, pose in zip(train, cameras):
             if mid in frame["markers"]:
                 marker_to_camera = pose @ placements[frame["group"], "C"] @ poses[mid]
-                direction = -marker_to_camera[:3, :3].T @ marker_to_camera[:3, 3]
-                directions.append(direction / np.linalg.norm(direction))
+                eyes = [marker_to_camera]
+                if "rig" in frame:
+                    eyes.append(frame["rig"].transform @ marker_to_camera)
+                for eye in eyes:
+                    direction = -eye[:3, :3].T @ eye[:3, 3]
+                    directions.append(direction / np.linalg.norm(direction))
         directions = np.asarray(directions)
         angles[mid] = float(np.rad2deg(np.arccos(np.clip(np.min(directions @ directions.T), -1, 1))))
     checks = {

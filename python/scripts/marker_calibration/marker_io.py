@@ -202,6 +202,15 @@ def load_config(path, references=None):
 
 
 def select_capture_camera(config, vendor, intrinsics):
+    if vendor == "galaxy_pair":
+        from ..stereo_calibration.rig import FILES, StereoRig, pair_profile
+        if not intrinsics:
+            raise ValueError("双大恒几何采集需要指定双目外参结果目录。")
+        rig = StereoRig.load(PROJECT_ROOT / intrinsics)
+        profile = pair_profile()
+        config.update(rig=rig, sensor=profile["sensors"][0], stereo_profile=profile,
+                      camera_parameters=rig.folder / FILES[0])
+        return
     if vendor is not None:
         name = {"galaxy": "galaxy.json", "vcamera": "vcamera_color.json"}[vendor]
         profile = PROJECT_ROOT / "configs/cameras" / name
@@ -354,9 +363,22 @@ def detect_session(session, config, camera, preview_dir=None):
     group_data = {}
     metadata = None
     capture_split = None
+    rig = None
     if metadata_file.is_file():
         metadata = json.loads(metadata_file.read_text(encoding='utf-8-sig'))
         images = metadata.get('images', {})
+        if "stereo" in metadata:
+            from ..stereo_calibration.rig import StereoRig
+            rig = StereoRig.load(session)
+            if any(not np.array_equal(camera[key], rig.cameras[0][key]) for key in ("matrix", "distortion", "image_size")):
+                raise ValueError("会话左相机内参与双目模型不一致。")
+            pairs = {row["image"]: row for row in metadata["saved_views"]}
+            names = images["marker_camera"]
+            if (len(pairs) != len(metadata["saved_views"]) or len(pairs) != len(names)
+                    or set(pairs) != set(names) or len({v["right_image"] for v in pairs.values()}) != len(names)):
+                raise ValueError("双目帧对缺失或重复。")
+            if preview_dir:
+                rig.copy_to(preview_dir.parent)
         capture_split = metadata.get('capture_split')
         if 'capture_group' in metadata or capture_split is not None:
             group_data = {(session / record['image']).resolve():
@@ -378,6 +400,10 @@ def detect_session(session, config, camera, preview_dir=None):
     validation = config.get('capture_type') == 'marker_validation'
     optics = session_optics(config.get('sensor', {}), config['marker']['dictionary'], metadata,
                             geometry=config['marker'] if validation else None)
+    if rig:
+        other_sensor = metadata["sensors"][1]
+        right_optics = session_optics(other_sensor, config["marker"]["dictionary"],
+                                      geometry=config["marker"] if validation else None)
     config['_applied_optics'] = optics
     if optics:
         print(f"ArUco grid fit: {optics['lens']}, F/{optics['f_number']:g}", flush=True)
@@ -402,7 +428,35 @@ def detect_session(session, config, camera, preview_dir=None):
         corners, duplicates = detect(image, detector, optics, unresolved)
         rejected.extend(dict(info, id=mid, reason='unresolved_marker_grid') for mid in unresolved
                         if mid in config['marker']['ids'])
-        views.append(dict(info, corners=corners))
+        pair = {}
+        if rig is not None:
+            row = pairs[path.relative_to(session.resolve()).as_posix()]
+            other = (session / row["right_image"]).resolve()
+            if other == path or not other.is_relative_to(session.resolve()) or not other.is_file():
+                raise ValueError(f"无效右图路径 {other}")
+            delta = abs(row["right_host_timestamp_us"] - row["frame_host_timestamp_us"]) / 1000
+            if not np.isfinite(delta) or delta > metadata["stereo"]["max_pair_delta_ms"]:
+                dropped.append(dict(info, reason="host_pair_time_limit"))
+                continue
+            raw = cv2.imdecode(np.fromfile(other, np.uint8), cv2.IMREAD_UNCHANGED)
+            if raw is None:
+                dropped.append(dict(info, reason="unreadable_right_image"))
+                continue
+            rig.check_image(1, raw)
+            rc, dup = detect(raw, detector, right_optics)
+            for mid in (corners.keys() ^ rc.keys()) | set(dup):
+                if mid in config["marker"]["ids"]:
+                    rejected.append(dict(info, id=mid, reason="no_unique_stereo_match"))
+            corners = {mid: pts for mid, pts in corners.items() if mid in rc}
+            pair.update(right_image=str(other), right_corners=rc, rig=rig)
+            if preview_dir:
+                display = cv2.cvtColor(detection_gray(raw), cv2.COLOR_GRAY2BGR)
+                if rc:
+                    cv2.aruco.drawDetectedMarkers(display, [p.astype(np.float32).reshape(1, 4, 2) for p in rc.values()],
+                                                  np.array(list(rc), np.int32).reshape(-1, 1))
+                scale = min(1., 1600 / max(display.shape[:2]))
+                write_image(preview_dir / "right" / other.name, cv2.resize(display, None, fx=scale, fy=scale))
+        views.append(dict(info, corners=corners, **pair))
         rejected.extend(dict(info, id=mid, reason='duplicate_marker_id') for mid in duplicates)
         if preview_dir is not None:
             preview = cv2.cvtColor(detection_gray(image), cv2.COLOR_GRAY2BGR)

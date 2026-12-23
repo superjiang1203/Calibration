@@ -47,21 +47,25 @@ class LiveMarkerDetection:
         return display
 
 
+def tracking_geometry(geometry):
+    document = yaml.safe_load(geometry.read_text(encoding="utf-8-sig"))
+    points = {int(mid): np.asarray(corners, np.float64)
+              for mid, corners in document["marker_positions"].items()}
+    if not points or any(p.shape != (4, 3) or not np.isfinite(p).all() for p in points.values()):
+        raise ValueError("Geometry YAML must contain four finite 3D corners for each marker.")
+    tip = None
+    if document.get("tip_offset_source") == "fixed_sphere_center_multi_pose_pivot":
+        tip = np.asarray(document["tip_offset"], np.float64)
+        if tip.shape != (3,) or not np.isfinite(tip).all():
+            raise ValueError("Invalid calibrated tip_offset.")
+    return document["instrument"]["marker_dictionary"], points, tip
+
+
 class LiveTracking:
     def __init__(self, geometry, intrinsics, imu_mount=None):
-        document = yaml.safe_load(geometry.read_text(encoding="utf-8-sig"))
-        self.points = {int(mid): np.asarray(points, np.float64)
-                       for mid, points in document["marker_positions"].items()}
-        if not self.points or any(p.shape != (4, 3) or not np.isfinite(p).all() for p in self.points.values()):
-            raise ValueError("Geometry YAML must contain four finite 3D corners for each marker.")
-        dictionary = document["instrument"]["marker_dictionary"]
+        dictionary, self.points, self.tip = tracking_geometry(geometry)
         self.tracker = NavigationTracking(dictionary, self.points)
         self.tracking_adapter = None
-        self.tip = None
-        if document.get("tip_offset_source") == "fixed_sphere_center_multi_pose_pivot":
-            self.tip = np.asarray(document["tip_offset"], np.float64)
-            if self.tip.shape != (3,) or not np.isfinite(self.tip).all():
-                raise ValueError("Invalid calibrated tip_offset.")
         self.camera = load_camera(intrinsics) if intrinsics else None
         self.uses_yaml = intrinsics is not None
         self.adapter = None

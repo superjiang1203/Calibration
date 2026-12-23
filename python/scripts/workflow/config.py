@@ -71,12 +71,17 @@ def _resolve_path(value: Any, base: Path, name: str) -> Path:
 
 def _sensor(entry: Any, config_dir: Path) -> dict[str, Any]:
     entry = _object(entry, "sensor")
-    _keys(entry, {"label", "sensor_config", "_comment"}, "sensor")
+    _keys(entry, {"label", "sensor_config", "sensor_index", "_comment"}, "sensor")
     label = entry.get("label")
     if not isinstance(label, str) or not _LABEL.fullmatch(label):
         raise ValueError("Sensor label must start with an ASCII letter and use letters, digits, _ or - (max 64 characters)")
     profile_path = _resolve_path(entry.get("sensor_config"), config_dir, "sensor_config")
-    return validate_sensor_profile(_read_json(profile_path), profile_path, label)
+    profile = _read_json(profile_path)
+    if "sensor_index" in entry:
+        if profile.get("sensor_type") != "galaxy":
+            raise ValueError("Only Galaxy supports a per-slot sensor index")
+        profile["sensor_index"] = entry["sensor_index"]
+    return validate_sensor_profile(profile, profile_path, label)
 
 
 def validate_sensor_profile(profile, profile_path, label='camera'):
@@ -223,7 +228,7 @@ def apply_stereo_limits(options, mode):
         options.pop("max_outlier_fraction", None)
 
 
-def load_config(path: Path | str | None = None, *, stereo_galaxy=None) -> dict[str, Any]:
+def load_config(path: Path | str | None = None, *, stereo_galaxy=None, stereo_right=None, capture_only=False) -> dict[str, Any]:
     """Load JSON; profile references resolve relative to the workflow file."""
     config_path = DEFAULT_CONFIG if path is None else Path(path).expanduser()
     if not config_path.is_absolute():
@@ -272,20 +277,28 @@ def load_config(path: Path | str | None = None, *, stereo_galaxy=None) -> dict[s
                                 max_rms_px=1.0, max_validation_rmse_px=2.0, reject_outliers=True,
                                 max_view_rmse_px=1.0, max_outlier_fraction=0.2, fixed_intrinsics={},
                                 use_known_intrinsics=None)
-    calibration = _object(raw.get("calibration", {}), "calibration")
+    # A live rig already supplies its own K/D. Do not depend on the source
+    # file paths that were optionally used to fit those intrinsics.
+    calibration = {} if capture_only else _object(raw.get("calibration", {}), "calibration")
+    if stereo_right is not None and stereo_galaxy is None:
+        raise ValueError("请同时指定左右内参。")
     if stereo_galaxy is not None:
         galaxy = [sensor for sensor in sensors if sensor["sensor_type"] == "galaxy"]
-        if mode != "sensor_extrinsics" or len(galaxy) != 1:
-            raise ValueError("指定内参需要双目配置中包含一台 Galaxy。")
-        label = galaxy[0]["label"]
+        paths = [stereo_galaxy] if stereo_right is None else [stereo_galaxy, stereo_right]
+        if mode != "sensor_extrinsics" or len(galaxy) != len(paths):
+            raise ValueError("请为每台 Galaxy 指定内参或选择一起估计。")
+        if "auto" in paths and set(paths) != {"auto"}:
+            raise ValueError("双大恒内参需同时指定或同时自动估计。")
         fixed = _object(calibration.get("fixed_intrinsics", {}), "calibration.fixed_intrinsics")
-        if stereo_galaxy == "auto":
-            fixed.pop(label, None)
-        else:
-            target = session_path(Path(stereo_galaxy).expanduser())
-            if not target.is_file() or target.suffix.lower() not in (".yaml", ".yml"):
-                raise ValueError(f"Galaxy 内参 YAML 不存在或格式错误：{target}")
-            fixed[label] = str(target)
+        for sensor, path in zip(galaxy, paths):
+            label = sensor["label"]
+            if path == "auto":
+                fixed.pop(label, None)
+            else:
+                target = session_path(Path(path).expanduser())
+                if not target.is_file() or target.suffix.lower() not in (".yaml", ".yml"):
+                    raise ValueError(f"Galaxy 内参 YAML 不存在或格式错误：{target}")
+                fixed[label] = str(target)
         calibration.update(use_known_intrinsics=stereo_galaxy != "auto", fixed_intrinsics=fixed)
         raw["calibration"] = calibration
     _keys(calibration, set(calibration_defaults) | {"_comment", "_comments", "validation_stride"}, "calibration")
@@ -302,6 +315,9 @@ def load_config(path: Path | str | None = None, *, stereo_galaxy=None) -> dict[s
         label: str(_resolve_path(value, config_path.parent, f"fixed_intrinsics.{label}"))
         for label, value in fixed.items()}
     if mode == "sensor_extrinsics" and known is not False:
+        if (all(s["sensor_type"] == "galaxy" for s in sensors) and len(fixed) == 2 and
+                len(set(calibration_defaults["fixed_intrinsics"].values())) != 2):
+            raise ValueError("请分别选择两台大恒相机的内参文件。")
         for sensor in sensors:
             label = sensor["label"]
             # Factory K/D is selected from capture metadata during calibration.

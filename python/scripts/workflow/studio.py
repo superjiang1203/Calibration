@@ -41,7 +41,7 @@ CAPTURE_OPTIONS = {
     "pivot": ("preset", "camera", "camera_intrinsics", "geometry", "pivot_imu_mount", "imu_port"),
 }
 PATH_FIELDS = {"preset", "session", "calibration_dir", "geometry", "intrinsics",
-               "frame", "camera_intrinsics", "factory_output", "imu_port", "camera", "imu_source", "marker_dictionary",
+               "frame", "camera_intrinsics", "stereo_rig", "factory_output", "imu_port", "camera", "imu_source", "marker_dictionary",
                "pivot_imu_mount", "tracking_imu_mount", "tracking_imu_mode", "marker_edges", "marker_references"}
 
 
@@ -176,6 +176,8 @@ def find_capture_resume(mode, root, list_names, read_metadata, saved=None):
                       capture_complete=capture_complete)
         if mode == "marker":
             result["marker_references"] = metadata.get("marker_references", "")
+            if metadata.get("stereo"):
+                result.update(camera="galaxy_pair", camera_intrinsics=str(path))
         if remaining:
             result["missing_counts"] = remaining
         else:
@@ -247,15 +249,12 @@ class Studio:
                 path = root / "configs" / "extrinsics" / name
                 try:
                     data = json.loads(read(path).decode("utf-8-sig"))
-                    label = next((s["label"] for s in data["sensors"]
-                                  if Path(s["sensor_config"]).stem == "galaxy"), None)
+                    labels = [s["label"] for s in data["sensors"]
+                              if Path(s["sensor_config"]).stem == "galaxy"]
                     options = data.get("calibration", {})
-                    value = options.get("fixed_intrinsics", {}).get(label, "")
-                    if value and options.get("use_known_intrinsics") is not False:
-                        value = str(path.parent / value)
-                    else:
-                        value = ""
-                    result[path.relative_to(root).as_posix()] = value if label else None
+                    fixed = options.get("fixed_intrinsics", {}) if options.get("use_known_intrinsics") is not False else {}
+                    values = [str(path.parent / fixed[key]) if fixed.get(key) else "" for key in labels]
+                    result[path.relative_to(root).as_posix()] = values if len(values) == 2 else next(iter(values), None)
                 except (OSError, KeyError, TypeError, ValueError):
                     continue
             return result
@@ -357,7 +356,7 @@ class Studio:
 
     def start(self, mode, *, command=None, session=None, calibration_dir=None,
               preset=None, geometry=None, intrinsics=None, frame=None, camera=None,
-              camera_intrinsics=None, factory_output=None, imu_source=None, imu_port=None, marker_dictionary=None,
+              camera_intrinsics=None, stereo_right=None, factory_output=None, imu_source=None, imu_port=None, marker_dictionary=None,
               pivot_imu_mount=None, tracking_imu_mount=None, marker_edges=None, marker_references=None):
         with self.lock:
             if self.closing:
@@ -369,7 +368,7 @@ class Studio:
             command = COMMANDS[mode][0] if command is None else command
             if command not in COMMANDS[mode]:
                 raise ValueError("该模式不支持此操作")
-            for path in (session, calibration_dir, preset, geometry, intrinsics, frame, camera_intrinsics,
+            for path in (session, calibration_dir, preset, geometry, intrinsics, frame, camera_intrinsics, stereo_right,
                          factory_output, imu_port, pivot_imu_mount, tracking_imu_mount, marker_edges):
                 if path is not None and (not isinstance(path, str) or not path.strip() or any(c in path for c in "\0\r\n")):
                     raise ValueError("请输入有效路径")
@@ -407,12 +406,18 @@ class Studio:
                 raise ValueError("Galaxy 追踪需要几何 YAML 和内参 YAML。RGB 预览自动读取 SDK 内参。")
             if bool(frame) != (mode == "vcamera" and command == "frame"):
                 raise ValueError("保存测试帧需要指定 PNG 路径")
-            if camera is not None and (camera not in ("galaxy", "vcamera") or mode not in ("intrinsics", "marker", "pivot", "imu", "imu_calibration")):
+            if stereo_right is not None and (mode != "stereo" or not camera_intrinsics):
+                raise ValueError("双大恒外参需要成对设置左右内参。")
+            if camera == "galaxy_pair":
+                if not ((mode == "marker" and not offline and camera_intrinsics) or
+                        (mode == "galaxy" and tracking and geometry and intrinsics and not tracking_imu_mount)):
+                    raise ValueError("双大恒需要成套的内外参结果目录，追踪时还需指定几何 YAML。")
+            elif camera is not None and (camera not in ("galaxy", "vcamera") or mode not in ("intrinsics", "marker", "pivot", "imu", "imu_calibration")):
                 raise ValueError("此任务不支持该相机选项")
             capture_override = mode in ("marker", "pivot") and command in ("run", "capture", "validate-marker") and camera is not None
             if mode == "stereo" and camera_intrinsics and command == "verify":
                 raise ValueError("复核使用结果目录中的内参。")
-            if mode != "stereo" and command != "validate-marker" and bool(camera_intrinsics) != (capture_override and camera == "galaxy"):
+            if mode != "stereo" and command != "validate-marker" and bool(camera_intrinsics) != (capture_override and camera in ("galaxy", "galaxy_pair")):
                 raise ValueError("显式选择 Galaxy 时请输入配套内参 YAML；Vcamera 从 SDK 读取")
             if (command == "factory" and camera != "vcamera") or bool(factory_output) != (command == "factory"):
                 raise ValueError("导出图漾出厂内参需要指定 YAML 输出路径")
@@ -478,7 +483,7 @@ class Studio:
                 if geometry:
                     arguments.extend(("--tracking-geometry", geometry))
                     if intrinsics:
-                        arguments.extend(("--tracking-intrinsics", intrinsics))
+                        arguments.extend(("--tracking-rig" if camera == "galaxy_pair" else "--tracking-intrinsics", intrinsics))
                     if tracking_imu_mount:
                         arguments.extend(("--tracking-imu-mount", tracking_imu_mount,
                                           "--tracking-imu-port", imu_port or "auto"))
@@ -514,6 +519,8 @@ class Studio:
                                           "--pivot-imu-port", imu_port or "auto"))
                 if mode == "stereo" and camera_intrinsics:
                     arguments.extend(("--stereo-galaxy", camera_intrinsics))
+                    if stereo_right:
+                        arguments.extend(("--stereo-right", stereo_right))
                 if capture_override:
                     arguments.extend(("--camera", camera))
                     if camera_intrinsics:
@@ -566,17 +573,23 @@ class Studio:
                 except OSError as error:
                     self.logs.append(str(error))
             if tracking and self.recent:
-                options = {"preset": preset or profile, "marker_dictionary": marker_dictionary or ""}
+                options = {"preset": preset or profile, "marker_dictionary": marker_dictionary or "", "camera": camera or ""}
                 if not marker_dictionary:
                     options.update(geometry=geometry or "", tracking_imu_mode="ekf" if tracking_imu_mount else "vision")
                     if intrinsics:
-                        options["intrinsics"] = intrinsics
+                        options["stereo_rig" if camera == "galaxy_pair" else "intrinsics"] = intrinsics
                     if tracking_imu_mount:
                         options.update(tracking_imu_mount=tracking_imu_mount, imu_port=imu_port or "auto")
                 try:
                     self.recent.save_fields(mode, options)
                 except OSError as error:
                     self.logs.append(f"相机预览选项保存失败：{error}")
+            if mode == "marker" and self.recent and command in ("capture", "run", "validate-marker"):
+                try:
+                    self.recent.save_fields(mode, {"camera": camera or "",
+                                            "stereo_rig" if camera == "galaxy_pair" else "camera_intrinsics": camera_intrinsics or ""})
+                except OSError as error:
+                    self.logs.append(str(error))
             if mode == "marker" and command in ("run", "calibrate") and self.recent:
                 try:
                     self.recent.save_fields(mode, {"preset": preset or self.config[mode],
@@ -800,7 +813,7 @@ def main(argv=None):
                     options = json.loads(self.rfile.read(size)) if size else {}
                     if not isinstance(options, dict) or options.keys() - {
                         "command", "session", "calibration_dir", "preset", "geometry", "intrinsics", "frame",
-                        "camera", "camera_intrinsics", "factory_output", "imu_source", "imu_port", "marker_dictionary",
+                        "camera", "camera_intrinsics", "stereo_right", "factory_output", "imu_source", "imu_port", "marker_dictionary",
                         "pivot_imu_mount", "tracking_imu_mount", "marker_edges", "marker_references",
                     }:
                         raise ValueError("任务参数无效")

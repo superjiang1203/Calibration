@@ -143,6 +143,7 @@ img { display: block; margin: 0 auto; max-width: 100%; max-height: 75vh; }
     <div class="toolbar-row">
         <div class="toolbar-group" role="group" aria-label="相机连接">
             <div id="devices"></div>
+            <span id="hostPair" hidden title="以主机收到原图的时间配对，不代表硬件同步"></span>
             <div id="singleConnection">
                 <button id="connect">连接相机</button>
                 <button id="disconnect" disabled>断开相机</button>
@@ -498,6 +499,10 @@ setInterval(() => {
     requestPreview('', tipStream);
 }, 1000 / 30);
 
+function cameraTitle(name) {
+    const key = name?.replace('Sensor calibration: ', '');
+    return ({galaxy_left: '左 · Galaxy', galaxy_right: '右 · Galaxy'})[key] || name;
+}
 function renderPreviews(state) {
     const active = Array.isArray(state.cameras) ? state.cameras : (state.has_frame ? [''] : []);
     const names = state.camera_slots?.length === 2 ? state.camera_slots : active;
@@ -532,7 +537,7 @@ function renderPreviews(state) {
             const panel = first ? primaryPreview : document.createElement('section');
             const title = first ? panel.querySelector('h3') : document.createElement('h3');
             const image = first ? panel.querySelector('img') : document.createElement('img');
-            title.textContent = name || '实时预览';
+            title.textContent = cameraTitle(name) || '实时预览';
             image.alt = name || '实时相机预览';
             if (!first) {
                 panel.append(title, image);
@@ -634,7 +639,7 @@ function renderDevices(devices) {
         row.className = 'device';
         const name = document.createElement('span');
         name.className = 'device-name';
-        name.textContent = device;
+        name.textContent = cameraTitle(device);
         const connection = document.createElement('span');
         connection.className = 'device-state';
         connection.dataset.state = status;
@@ -738,7 +743,14 @@ async function refresh() {
         disconnect.disabled = !connected;
         save.disabled = Boolean(splitTarget) || !(state.can_save ?? state.has_frame);
         finish.disabled = Boolean(splitTarget || (group && !group.complete));
-        if (state.has_frame && state.can_save === false && Object.keys(state.devices || {}).length > 1) {
+        const hostPair = document.querySelector('#hostPair');
+        const limit = state.host_pair_limit_ms, gap = state.host_pair_delta_ms;
+        hostPair.hidden = limit == null;
+        if (!hostPair.hidden) {
+            hostPair.textContent = gap == null ? '等待左右配对' :
+                '主机收帧差 ' + gap.toFixed(1) + ' / ' + limit + ' ms · ' + (gap <= limit ? '已配对' : '超限，跳过');
+            hostPair.style.color = gap == null || gap > limit ? '#f4bc66' : '#65daca';
+        } else if (state.has_frame && state.can_save === false && Object.keys(state.devices || {}).length > 1) {
             info.textContent = '单路预览可用。双目采集需在同一采集轮次取得两路图像。';
         }
         renderControls(state.controls, connected);

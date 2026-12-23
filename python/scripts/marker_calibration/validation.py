@@ -98,6 +98,8 @@ def validate_geometry(args):
                                        checks=checks), session, dropped, [r for r in rejected if r["id"] in points])
         summary.update(geometry=str(path), missing_ids=missing)
         reports[ref] = summary
+        if eyes := summary.get('validation_eye_rms_px'):
+            print(f"双目验证，左 RMS {eyes['left']:.4f} px，右 RMS {eyes['right']:.4f} px。", flush=True)
         result = summary["validation"]
         worst = result["worst_image"]
         message = (f'RMS {result["rms_px"]:.3f} px，最大 {worst["image"]} {worst["rms_px"]:.3f} px'

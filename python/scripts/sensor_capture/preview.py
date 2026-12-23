@@ -74,6 +74,7 @@ class CaptureView:
         self.title = "相机采集"
         self.device_states = {}
         self.pair_ready = None
+        self.host_pair_limit_ms = self.host_pair_delta_ms = None
         self.required_frames = 1
         self.camera_slots = []
         self.settings_pending = False
@@ -225,7 +226,8 @@ class CaptureView:
                             marker_save_feedback=view.marker_save_feedback,
                             title=view.title,
                             devices=dict(view.device_states),
-                            can_save=view.can_save(),
+                            can_save=view.can_save(), host_pair_limit_ms=view.host_pair_limit_ms,
+                            host_pair_delta_ms=view.host_pair_delta_ms if len(view.frames) == 2 else None,
                             saving=view.saving,
                             settings_pending=view.settings_pending,
                             connection_pending=view.connection_pending,
@@ -473,6 +475,7 @@ class CaptureView:
                 self.stop_video()
                 self.save.clear()
                 self.pair_ready = False
+                self.host_pair_delta_ms = None
                 adapters.remove(current)
                 self.device_states[key] = "disconnected"
                 try:
@@ -489,6 +492,26 @@ class CaptureView:
                       "failed" if "failed" in self.device_states.values() else "disconnected")
         self.connection_pending = False
         return bool(adapters)
+
+    def drop_source(self, adapters, key, error):
+        """Reader has been stopped. Release only the failed device, leaving peers available."""
+        current = next(pair for pair in adapters if pair[1][0]["label"] == key)
+        self.pair_ready = False
+        self.host_pair_delta_ms = None
+        self.save.clear()
+        self.device_states[key] = "failed"
+        adapters.remove(current)
+        self.log(f"{key} 取帧失败，{error}")
+        try:
+            current[0].close()
+        except Exception as exc:
+            self.log(f"{key} 关闭失败，{exc}")
+        name = f"Sensor calibration: {key}"
+        self.images.pop(name, None)
+        with self.lock:
+            self.frames.pop(name, None)
+        self.refresh_controls(adapters)
+        self.state = "connected" if adapters else "failed"
 
     def complete_setting(self, request, adapters):
         payload, result = request

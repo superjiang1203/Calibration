@@ -1,4 +1,4 @@
-"""Bounded, latest-frame acquisition for the interactive single-camera preview."""
+"""Bounded latest-frame acquisition for single-camera and paired previews."""
 
 import time
 from collections import deque
@@ -15,7 +15,8 @@ def update_rate(arrivals, stamp):
 
 
 class PreviewFrames:
-    def __init__(self, adapter, timeout_ms):
+    def __init__(self, adapter, timeout_ms, *, clock=time.monotonic):
+        self.clock = clock
         self.adapter = adapter
         self.timeout_ms = timeout_ms
         self.ready = Condition()
@@ -44,7 +45,7 @@ class PreviewFrames:
                     arrivals.clear()
                     self.stop.wait(0.005)
                     continue
-                received = time.monotonic()
+                received = self.clock()
                 sequence += 1
                 fps = update_rate(arrivals, received)
                 with self.ready:
@@ -82,3 +83,46 @@ class PreviewFrames:
         with self.ready:
             self.ready.notify()
         self.worker.join()
+
+
+class PairedFrames:
+    """Independent SDK readers, latest images only. Timestamps are host arrival times."""
+
+    def __init__(self, adapters, timeout_ms):
+        self.readers = {group[0]['label']: PreviewFrames(adapter, timeout_ms, clock=time.perf_counter)
+                        for adapter, group in adapters}
+        self.sequences = dict.fromkeys(self.readers, 0)
+        self.pending = {}
+        self.fps = {}
+
+    def read(self, limit_ms, on_error=None):
+        for key, reader in self.readers.items():
+            if key in self.pending:
+                continue
+            try:
+                frame = reader.take(self.sequences[key])
+            except Exception as error:
+                if on_error is None:
+                    raise
+                on_error(key, error)
+                return {}, {}, None
+            if frame:
+                self.sequences[key], image, stamp, self.fps[key] = frame
+                self.pending[key] = image, int(stamp * 1e6)
+        images = {key: pair[0] for key, pair in self.pending.items()}
+        stamps = {key: pair[1] for key, pair in self.pending.items()}
+        delta = None
+        if len(images) == 2:
+            delta = (max(stamps.values()) - min(stamps.values())) / 1000
+            if delta > limit_ms:
+                # Retain only the newer frame for the next pairing attempt.
+                self.pending.pop(min(stamps, key=stamps.get))
+            else:
+                self.pending.clear()
+        else:
+            self.pending.clear()
+        return images, stamps, delta
+
+    def close(self):
+        for reader in self.readers.values():
+            reader.close()

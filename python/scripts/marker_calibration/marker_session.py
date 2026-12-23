@@ -339,7 +339,7 @@ class CaptureGroups:
             'aim_id': self.layers[0][self.index - 1] if self.layers and 0 < self.index <= 4 else None,
         }
 
-    def board_pose(self, image, records):
+    def board_pose(self, image, records, stereo=None):
         from .checkerboard import board_halfturn, checked_board_pnp, detect_full_board
 
         pixels = detect_full_board(image, self.pattern)
@@ -350,6 +350,9 @@ class CaptureGroups:
         pose, _, quality = checked_board_pnp(self.board, pixels, self.k, self.d, self.options)
         if pose is None:
             raise ValueError(quality["reason"])
+        if stereo is not None:
+            from .checkerboard import stereo_board_pose
+            pose, _, _ = stereo_board_pose(self.board, self.pattern, pixels, pose, *stereo, self.options)
         if records:
             previous = np.asarray(records[-1]['board_rotation'])
             flipped = pose @ board_halfturn(self.board)
@@ -357,10 +360,10 @@ class CaptureGroups:
                 pose = flipped
         return pose
 
-    def measure(self, image, corners):
+    def measure(self, image, corners, stereo=None):
         split = self.metadata['capture_split']
         records = self.placement_records() if split == 'train' else []
-        pose = self.board_pose(image, records)
+        pose = self.board_pose(image, records, stereo)
         visible = {mid: corners[mid] for mid in sorted(self.ids & corners.keys())}
         status = self.status()
         references = []
@@ -501,8 +504,38 @@ def _capture_session(config, session, camera, resume, view):
         metadata['marker_references'] = config['_marker_references']
     if 'pivot_imu_setup' in config:
         metadata['pivot_imu_setup'] = config['pivot_imu_setup']
+    rig = config.get("rig")
+    if rig:
+        from ..sensor_capture.preview_frames import PairedFrames
+        from ..stereo_calibration.rig import LABELS
+        profile = config["stereo_profile"]
+        devices = {s["label"]: [s] for s in profile["sensors"]}
+        limit_ms = profile["capture"]["max_pair_delta_ms"]
+        view.device_states = dict.fromkeys(devices, "disconnected")
+        view.required_frames = 2
+        view.camera_slots = [f"Sensor calibration: {key}" for key in LABELS]
+        view.pair_ready = False
+        directory = "galaxy_left"
+        metadata.update(stereo=dict(max_pair_delta_ms=limit_ms, timestamp_basis="host_receive",
+                                    source=str(rig.folder)),
+                        sensors=[dict(s, image_directory=s["label"]) for s in profile["sensors"]])
+        view.log(f"双大恒 · 基线 {np.linalg.norm(rig.transform[:3, 3]):.2f} mm · 主机收帧差 ≤ {limit_ms:g} ms。请停稳后保存。")
+        other_detector = create_detector(config['marker']['dictionary'], preview=True)
+        other_labels = StableLabels()
     if resume:
         metadata = json.loads((session / 'capture_metadata.json').read_text(encoding='utf-8-sig'))
+        if bool(rig) != ("stereo" in metadata):
+            raise ValueError("续拍须使用原会话的单目或双目模式。")
+        if rig:
+            from ..stereo_calibration.rig import StereoRig
+            saved_rig = StereoRig.load(session)
+            if (not np.array_equal(saved_rig.transform, rig.transform)
+                    or any(not np.array_equal(a[key], b[key]) for a, b in zip(saved_rig.cameras, rig.cameras)
+                           for key in ("matrix", "distortion", "image_size"))):
+                raise ValueError("双目模型与已保存的数据不一致，请新建会话。")
+            if any(not (session / r["right_image"]).is_file() for r in metadata["saved_views"]):
+                raise ValueError("续拍会话缺少右图。")
+            limit_ms = metadata["stereo"]["max_pair_delta_ms"]
         legacy_pivot = (pivot and metadata.get('calibration_type') == 'marker_geometry'
                         and 'capture_group' not in metadata and metadata.get('marker') == config['marker'])
         if ((metadata.get('calibration_type') != capture_type and not legacy_pivot) or
@@ -597,13 +630,16 @@ def _capture_session(config, session, camera, resume, view):
         metadata['capture_complete'] = view.group_status['complete']
         metadata['capture_paused'] = False
         if groups.targets:
-            view.log(f'{len(groups.targets)} 支导航棒共用一张原图，各棒独立计数。每支棒任一码可见即可计入，'
+            unit = '一对原图' if rig else '一张原图'
+            view.log(f'{len(groups.targets)} 支导航棒共用{unit}，各棒独立计数。每支棒任一码可见即可计入，'
                      f'基础组每支棒至少 {groups.options["min_group_views"]} 张。同组内保持各棒与棋盘的相对位置固定。')
         elif groups.plan:
             view.log(f'第 {groups.index + 1} 组。每张标定图至少拍到一个靶标码，每组至少 '
                      f'{view.group_status["minimum_images"]} 张。每组内保持棋盘与靶标相对位置固定。')
         if resume:
             view.log('续拍当前组时请保持停拍时的摆位。切换组会新开一个摆位，再移动靶标。')
+    if rig:
+        view.host_pair_limit_ms = limit_ms
     frame_number = len(paths)
     title = 'Instrument calibration | SPACE save | Q / ESC finish'
 
@@ -682,7 +718,7 @@ def _capture_session(config, session, camera, resume, view):
     save_detector = create_detector(config['marker']['dictionary'], preview=True)
     arrivals = deque()
 
-    def prepare_shot(image, preview_ids, duplicates, received, stamp, imu_sample, save_started):
+    def prepare_shot(image, preview_ids, duplicates, received, stamp, imu_sample, save_started, pair):
         allowed = config['marker']['ids']
         # Pivot needs only an ID count. Geometry still needs original-pixel rays,
         # and small or ambiguous codes require an independent full-frame decode.
@@ -691,9 +727,13 @@ def _capture_session(config, session, camera, resume, view):
         if not reuse:
             full_corners, _ = detect_gray(detection_gray(image), save_detector)
             visible = sorted(mid for mid in full_corners if allowed is None or mid in allowed)
+        if rig:
+            right_raw, right_stamp = pair
+            other, _ = detect_gray(detection_gray(right_raw), save_detector)
+            full_corners = {mid: px for mid, px in full_corners.items() if mid in other}
         decoded = time.monotonic()
         if groups:
-            record = groups.measure(image, full_corners)
+            record = groups.measure(image, full_corners, (right_raw, rig) if rig else None)
         elif validation:
             rods = {ref: sorted(set(ids) & full_corners.keys())
                     for ref, ids in config['validation_ids'].items()}
@@ -716,7 +756,7 @@ def _capture_session(config, session, camera, resume, view):
                 record[key] = features[key]
         number = frame_number
         relative = f'{directory}/{number:04d}.png'
-        while (session / relative).exists():
+        while (session / relative).exists() or (rig and (session / f"galaxy_right/{number:04d}.png").exists()):
             number += 1
             relative = f'{directory}/{number:04d}.png'
         if not session_camera_path.is_file():
@@ -727,6 +767,13 @@ def _capture_session(config, session, camera, resume, view):
                 write_factory_intrinsics(factory, session_camera_path)
             else:
                 shutil.copyfile(config['camera_parameters'], session_camera_path)
+        if rig:
+            if not paths:
+                rig.copy_to(session)
+            right_name = f"galaxy_right/{number:04d}.png"
+            record.update(right_image=right_name, right_host_timestamp_us=right_stamp,
+                          host_delta_ms=abs(right_stamp-stamp) / 1000)
+            write_image(session / right_name, right_raw)
         writing = time.monotonic()
         write_image(session / relative, image)
         written = time.monotonic()
@@ -780,6 +827,8 @@ def _capture_session(config, session, camera, resume, view):
             print(f'Capture session: {session}', flush=True)
         if groups or pivot or validation:
             message = f'已保存 {relative}'
+            if rig:
+                message += f" 和 {record['right_image']}，主机收帧差 {record['host_delta_ms']:.1f} ms"
             if 'target_references' in record:
                 message += f'，计入参考码为 {record["target_references"]} 的导航棒。'
             view.marker_save_feedback = {'saved': True, 'message': message}
@@ -792,8 +841,9 @@ def _capture_session(config, session, camera, resume, view):
                 view.log(f'Group ready. Capture more views or start the next group. Missing IDs: {status["missing"]}')
 
     try:
-        view.open_window(title, 1100, 1000)
-        started = time.monotonic()
+        for slot in view.camera_slots if rig else [title]:
+            view.open_window(slot, 1100, 1000)
+        started = time.perf_counter() if rig else time.monotonic()
         last_frame = started
         while True:
             if pending is not None and (pending.done() or view.pause.is_set() or view.finish.is_set()):
@@ -812,29 +862,71 @@ def _capture_session(config, session, camera, resume, view):
                 reader.close()
                 reader = None
                 view.report_rates()
-            if reader is None and not view.prepare(adapters, open_camera):
+            if reader is None and not (view.prepare_sources(adapters, devices) if rig
+                                       else view.prepare(adapters, open_camera)):
                 last_frame = time.monotonic()
                 if groups and view.web and (key := view.key()) in (ord('n'), ord('p')):
                     change_group(key)
                 time.sleep(0.05)
                 continue
-            if reader is None:
+            pair = None
+            if rig:
+                if reader is None:
+                    for adapter, group in adapters:
+                        idx = LABELS.index(group[0]["label"])
+                        metadata["sensors"][idx]["capture_metadata"] = adapter.metadata()
+                    reader = PairedFrames(adapters, profile["capture"]["timeout_ms"])
+                read_started = time.monotonic()
+                failed = []
+                images, stamps, delta = reader.read(limit_ms, lambda key, error: failed.append((key, error)))
+                if failed:
+                    reader.close()
+                    reader = None
+                    key, error = failed[0]
+                    view.drop_source(adapters, key, error)
+                    continue
+                view.host_pair_delta_ms = delta
+                view.pair_ready = delta is not None and delta <= limit_ms
+                if LABELS[1] in images:
+                    raw = images[LABELS[1]]
+                    rig.check_image(1, raw)
+                    right_preview, _, _ = live_preview(raw, other_detector, label_state=other_labels)
+                    msg = "Right | waiting for left" if delta is None else f"Right | host dt {delta:.1f} ms"
+                    cv2.putText(right_preview, msg, (12, 30), 0, .7, (0, 255, 0) if view.pair_ready else (0, 80, 255), 2)
+                    view.show(view.camera_slots[1], right_preview)
+                if LABELS[0] not in images:
+                    key = view.key()
+                    if key in (27, ord('q'), ord('Q')):
+                        break
+                    if groups and key in (ord('n'), ord('p')):
+                        finish_shot()
+                        change_group(key)
+                    continue
+                image = images[LABELS[0]]
+                received = stamps[LABELS[0]] / 1e6
+                acquisition_fps = reader.fps.get(LABELS[0])
+                skipped = 0
+                last_frame = time.monotonic()
+                if view.pair_ready:
+                    pair = images[LABELS[1]], stamps[LABELS[1]]
+            elif reader is None:
                 # Settings and SDK metadata calls must never race the reader.
                 metadata['sensors'][0]['capture_metadata'] = adapters[0][0].metadata()
                 reader = PreviewFrames(adapters[0][0], 1000)
                 sequence = skipped = 0
                 arrivals.clear()
                 last_frame = time.monotonic()
-            read_started = time.monotonic()
-            frame = reader.take(sequence)
-            if frame is None:
-                if time.monotonic() - last_frame > 15:
-                    raise RuntimeError('Camera returned no frames for 15 seconds')
-                continue
-            current, image, received, acquisition_fps = frame
-            skipped += current - sequence - 1
-            sequence = current
-            last_frame = time.monotonic()
+            if not rig:
+                read_started = time.monotonic()
+                frame = reader.take(sequence)
+                if frame is None:
+                    if time.monotonic() - last_frame > 15:
+                        raise RuntimeError('Camera returned no frames for 15 seconds')
+                    continue
+                current, image, received, acquisition_fps = frame
+                skipped += current - sequence - 1
+                sequence = current
+                last_frame = time.monotonic()
             if [image.shape[1], image.shape[0]] != camera['image_size']:
                 raise ValueError('Live image dimensions do not match camera calibration')
             preview, corners, duplicates = live_preview(image, detector, label_state=label_state)
@@ -883,12 +975,12 @@ def _capture_session(config, session, camera, resume, view):
                 lines.append(f'Duplicate IDs rejected: {duplicates}')
             for i, line in enumerate(lines):
                 cv2.putText(preview, line, (15, 28 + 28 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
-            view.show(title, preview)
+            view.show(view.camera_slots[0] if rig else title, preview)
             processed = time.monotonic()
             view.preview_timing = dict(acquisition_fps=acquisition_fps,
                                        processing_fps=update_rate(arrivals, processed),
                                        tracking_ms=(detected - last_frame) * 1000,
-                                       processing_ms=(processed - received) * 1000,
+                                       processing_ms=(processed - last_frame) * 1000,
                                        skipped_frames=skipped)
             key = view.key()
             view.record_frame(read_started, last_frame, processed)
@@ -905,12 +997,15 @@ def _capture_session(config, session, camera, resume, view):
                 continue
             if key in (32, ord('c'), ord('C')) and pending is None:
                 save_started = time.monotonic()
-                stamp = int(received * 1e6)
+                if rig and pair is None:
+                    view.log("两路未连接或主机收帧差超限，未保存。")
+                    continue
+                stamp = stamps[LABELS[0]] if rig else int(received * 1e6)
                 imu = config.get('pivot_imu_capture')
                 sample = imu(stamp) if imu is not None else None
                 view.saving = True
                 pending = writer.submit(prepare_shot, image.copy(), tuple(corners), tuple(duplicates),
-                                        received, stamp, sample, save_started)
+                                        received, stamp, sample, save_started, pair)
     finally:
         try:
             finish_shot()

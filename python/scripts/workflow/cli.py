@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="calibrate/verify/detect 使用的数据目录；相对路径以工程根目录为基准")
     parser.add_argument("--calibration-dir", type=Path,
                         help="verify 读取内参和外参 YAML 的结果目录")
-    parser.add_argument("--camera", choices=("galaxy", "vcamera"), help="Marker 或竖轴采集使用的相机")
+    parser.add_argument("--camera", choices=("galaxy", "vcamera", "galaxy_pair"), help="Marker 或竖轴采集使用的相机")
     parser.add_argument("--camera-intrinsics", type=Path, help="所选相机的内参 YAML")
     parser.add_argument("--marker-edges", type=Path, help="Marker 几何标定的实测四边长 JSON")
     parser.add_argument("--marker-references", help="同拍导航棒的参考 ID，用逗号分隔，默认全部")
@@ -59,6 +59,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pivot-imu-mount", type=Path)
     parser.add_argument("--pivot-imu-port", default="auto")
     parser.add_argument("--stereo-galaxy", help="双目 Galaxy 内参 YAML，auto 恢复棋盘格估计")
+    parser.add_argument("--stereo-right", help="双大恒右内参 YAML 或 auto")
+    parser.add_argument("--tracking-rig", type=Path, help="双大恒内外参目录")
     parser.add_argument("--tracking-intrinsics", type=Path)
     add_target_arguments(parser, PROJECT_ROOT)
     return parser
@@ -98,7 +100,7 @@ def main(argv=None) -> int:
         parser.error("verify requires --calibration-dir <saved YAML directory>")
     if args.command not in ("verify", "validate-marker") and args.calibration_dir is not None:
         parser.error("--calibration-dir is only used by verify or validate-marker")
-    if (args.camera_intrinsics and args.camera != "galaxy") or (args.camera and args.command not in ("run", "capture", "validate-marker")):
+    if (args.camera_intrinsics and args.camera not in ("galaxy", "galaxy_pair")) or (args.camera and args.command not in ("run", "capture", "validate-marker")):
         parser.error("--camera-intrinsics applies only to Galaxy capture")
     if args.tracking_imu_mode and not args.tracking_imu_mount:
         parser.error("--tracking-imu-mode ekf requires --tracking-imu-mount")
@@ -119,7 +121,11 @@ def main(argv=None) -> int:
         if not isinstance(configured, dict):
             raise ValueError("Workflow configuration must be a JSON object")
         configured_mode = configured.get("mode")
-        if args.stereo_galaxy is not None and (configured_mode != "sensor_extrinsics" or args.command not in ("capture", "run", "calibrate")):
+        if args.tracking_rig and (args.tracking_intrinsics or args.tracking_imu_mount or not args.tracking_geometry):
+            raise ValueError("双目预览需要几何 YAML，不能同时指定单目内参或 IMU。")
+        if args.camera == "galaxy_pair" and configured_mode != "marker_geometry":
+            raise ValueError("双大恒采集仅用于 Marker 几何标定。")
+        if (args.stereo_galaxy is not None or args.stereo_right is not None) and (configured_mode != "sensor_extrinsics" or args.command not in ("capture", "run", "calibrate")):
             raise ValueError("--stereo-galaxy 仅适用于双目采集和标定。")
         if args.command == "validate-marker" and (configured_mode != "marker_geometry" or args.session):
             raise ValueError("几何验证采集需要 Marker 配置，并独立新建会话。")
@@ -139,7 +145,7 @@ def main(argv=None) -> int:
         if (args.tracking_geometry or args.tracking_intrinsics) and (
             args.command != "capture" or configured.get("sensor_type") not in ("galaxy", "vcamera")
             or not args.tracking_geometry
-            or bool(args.tracking_intrinsics) != (configured["sensor_type"] == "galaxy")
+            or bool(args.tracking_intrinsics or args.tracking_rig) != (configured["sensor_type"] == "galaxy")
         ):
             raise ValueError("Tracking requires a Galaxy or Vcamera preview and a geometry YAML. Galaxy also requires intrinsics.")
         if args.tracking_imu_mount and not args.tracking_geometry:
@@ -180,11 +186,20 @@ def main(argv=None) -> int:
         if args.command == "detect":
             raise ValueError("detect requires a marker_geometry configuration")
         direct_preview = args.command == "capture" and "sensor_type" in configured
-        config = load_preview_config(config_path, configured) if direct_preview else load_config(config_path, stereo_galaxy=args.stereo_galaxy)
+        config = load_preview_config(config_path, configured) if direct_preview else load_config(
+            config_path, stereo_galaxy=args.stereo_galaxy, stereo_right=args.stereo_right)
         if args.marker_dictionary:
             from ..marker_calibration.live_tracking import LiveMarkerDetection
 
             config["live_tracking"] = LiveMarkerDetection(args.marker_dictionary)
+        elif args.tracking_rig:
+            from ..marker_calibration.stereo_tracking import StereoTracking
+            from ..stereo_calibration.rig import StereoRig, pair_profile
+
+            profile = pair_profile()
+            config.update(sensors=profile["sensors"], capture=profile["capture"])
+            config["live_tracking"] = StereoTracking(
+                session_path(args.tracking_geometry), StereoRig.load(session_path(args.tracking_rig)))
         elif args.tracking_geometry:
             from ..marker_calibration.live_tracking import LiveTracking
 

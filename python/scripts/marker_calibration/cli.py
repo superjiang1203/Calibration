@@ -26,7 +26,7 @@ def build_parser():
     parser.add_argument('command', nargs='?', default='run', choices=('run', 'capture', 'detect', 'calibrate'))
     parser.add_argument('--config', type=Path, default=DEFAULT_CONFIG, help='运行配置 JSON')
     parser.add_argument('--session', type=Path, help='detect/calibrate 读取图像；run/capture 续采现有靶标会话')
-    parser.add_argument('--camera', choices=('galaxy', 'vcamera'))
+    parser.add_argument('--camera', choices=('galaxy', 'vcamera', 'galaxy_pair'))
     parser.add_argument('--camera-intrinsics', type=Path)
     parser.add_argument('--marker-edges', type=Path, help='实测四边长 JSON，单位 mm')
     parser.add_argument('--marker-references', help='同拍导航棒的参考 ID，用逗号分隔，默认全部')
@@ -87,6 +87,12 @@ def quality_summary(report, session, dropped, rejected):
             'images': images,
         },
     }
+    for key in ("validation", "training"):
+        entries = report.get(key + "_observations", [])
+        if entries and len(entries[0]["corner_errors_px"]) == 8:
+            errors = np.asarray([row["corner_errors_px"] for row in entries]).reshape(-1, 2, 4)
+            left, right = np.sqrt(np.mean(errors**2, axis=(0, 2)))
+            summary[key + "_eye_rms_px"] = {"left": float(left), "right": float(right)}
     if report.get('supplement_ids'):
         summary['supplement_ids'] = report['supplement_ids']
     return summary
@@ -156,6 +162,8 @@ def solve_targets(session, metadata, config, camera, measured, output, views, dr
         if training := report.get('training_observations'):
             rms = float(np.sqrt(np.mean([row['rmse_px'] ** 2 for row in training])))
             summary['training_rms_px'] = rms
+            if eyes := summary.get('training_eye_rms_px'):
+                print(f"双目训练，左 RMS {eyes['left']:.4f} px，右 RMS {eyes['right']:.4f} px。", flush=True)
             print(f'顶部 {ref}，几何 BA 训练角点 RMS {rms:.4f} px，'
                   f'{len(training)} 次码观测，{report["training_image_count"]} 张图。', flush=True)
         write_json(quality, summary)
@@ -232,7 +240,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command in ('detect', 'calibrate') and args.session is None:
         parser.error('--session is required for detect/calibrate')
-    if (args.camera_intrinsics and args.camera != 'galaxy') or (args.camera and args.command not in ('run', 'capture')):
+    if (args.camera_intrinsics and args.camera not in ('galaxy', 'galaxy_pair')) or (args.camera and args.command not in ('run', 'capture')):
         parser.error('--camera-intrinsics applies only to Galaxy capture')
     output = None
     try:

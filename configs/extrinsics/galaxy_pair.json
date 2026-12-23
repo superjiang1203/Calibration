@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "mode": "sensor_extrinsics",
+  "board": {"pattern_cols": 11, "pattern_rows": 8, "square_size_mm": 35},
+  "sensors": [
+    {"label": "galaxy_left", "sensor_config": "../cameras/galaxy.json", "sensor_index": 1},
+    {"label": "galaxy_right", "sensor_config": "../cameras/galaxy.json", "sensor_index": 2}
+  ],
+  "capture": {"max_pair_delta_ms": 15},
+  "calibration": {"use_known_intrinsics": false, "fixed_intrinsics": {}}
+}
