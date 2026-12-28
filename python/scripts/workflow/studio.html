@@ -258,6 +258,18 @@ const captureSessionEdited = {};
 const values = Object.fromEntries(Object.keys(modes).map(mode => [mode, {}]));
 let markerPresets = {};
 let stereoPresets = {};
+const stereoNames = {
+    galaxy_pair: 'Galaxy Stereo',
+    galaxy_orbbec_color: 'Galaxy Gray + Orbbec RGB',
+    galaxy_vcamera_color: 'Galaxy Gray + Vcamera RGB',
+    galaxy_vcamera_ir_left: 'Galaxy Gray + Vcamera Left IR',
+    orbbec_ir: 'Orbbec IR Stereo',
+    orbbec_vcamera_color: 'Orbbec RGB + Vcamera RGB',
+};
+function stereoName(path) {
+    const key = path.split('/').pop().replace(/\.json$/i, '');
+    return stereoNames[key] ?? key.split('_').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
+}
 const stereoEdits = new Map();
 const stereoKey = () => (values.stereo.preset || '').trim().replaceAll('\\', '/').replace(/^.*configs\/extrinsics\//, 'configs/extrinsics/');
 
@@ -373,8 +385,7 @@ function renderPanel() {
             const select = document.createElement('select');
             select.setAttribute('aria-label', '双目组合');
             for (const path of Object.keys(stereoPresets)) {
-                const name = path.split('/').pop().replace('.json', '');
-                select.add(new Option(name === 'galaxy_pair' ? 'Galaxy Stereo' : name.replaceAll('_', ' '), path));
+                select.add(new Option(stereoName(path), path));
             }
             select.add(new Option('自定义配置', ''));
             select.value = Object.hasOwn(stereoPresets, stereoKey()) ? stereoKey() : '';
@@ -441,7 +452,7 @@ function renderPanel() {
         if (selected === 'stereo' && key === 'preset') {
             const list = document.createElement('datalist');
             list.id = 'stereoConfigs';
-            for (const path of Object.keys(stereoPresets)) list.append(new Option(path, path));
+            for (const path of Object.keys(stereoPresets)) list.append(new Option(stereoName(path), path));
             field.setAttribute('list', list.id);
             label.append(list);
         }
