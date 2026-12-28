@@ -19,13 +19,14 @@ def align(obj, xyz):
 
 def fit_pose(rig, geometry, left, right, *, limit=3.0):
     """Triangulate common IDs, then minimize distorted raw-pixel residuals. No pose averaging."""
-    from ..stereo_calibration.rig import epipolar_errors
-
     matched = []
     for mid in sorted(left.keys() & right.keys() & geometry.keys()):
         a, b = left[mid], right[mid]
-        gaps = epipolar_errors(a, b, rig.cameras, rig.rect)
-        if np.sqrt(np.mean(gaps**2)) > 2 * limit:
+        try:
+            gaps = rig.epipolar_errors(a, b)
+        except ValueError:  # Epipole: no unique line for this ID.
+            continue
+        if not np.isfinite(gaps).all() or np.sqrt(np.mean(gaps**2)) > 2 * limit:
             continue
         xyz = rig.triangulate(a, b)
         if xyz is not None:

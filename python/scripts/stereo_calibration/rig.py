@@ -21,40 +21,38 @@ def pair_profile():
     return profile
 
 
-def rectify(left, right, transform):
-    """Rectified pixels share the left image size, even for different native resolutions."""
-    r, t = transform[:3, :3], transform[:3, 3]
-    if (not np.isfinite(transform).all() or np.linalg.norm(t) < 1e-6 or
-            not np.allclose(r.T @ r, np.eye(3), atol=1e-6) or np.linalg.det(r) <= 0):
-        raise ValueError("无效双目旋转或基线。")
-    size = tuple(left["image_size"])
-    scale = np.asarray(size) / right["image_size"]
-    kr = np.diag([*scale, 1.]) @ right["matrix"]
-    rl, rr, pl, pr, q, _, _ = cv2.stereoRectify(
-        left["matrix"], left["distortion"], kr, right["distortion"], size,
-        r, t.reshape(3, 1), flags=cv2.CALIB_ZERO_DISPARITY, alpha=0)
-    if not all(np.isfinite(a).all() for a in (rl, rr, pl, pr, q)) or min(pl[0, 0], pl[1, 1]) <= 0:
-        raise ValueError("无法构建有效极线校正，请检查两侧视野、焦距和外参。")
-    axis = "horizontal" if abs(pr[0, 3]) > abs(pr[1, 3]) else "vertical"
-    return dict(R1=rl, R2=rr, P1=pl, P2=pr, Q=q, disparity_axis=axis)
-
-
-def rectified(points, camera, rect, side):
+def normalized(points, camera):
     return cv2.undistortPoints(np.asarray(points, float).reshape(-1, 1, 2),
-                               camera["matrix"], camera["distortion"],
-                               R=rect[f"R{side}"], P=rect[f"P{side}"]).reshape(-1, 2)
-
-
-def epipolar_errors(left, right, cameras, rect):
-    a, b = (rectified(p, c, rect, i) for i, (p, c) in enumerate(zip((left, right), cameras), 1))
-    return (a-b)[:, 1 if rect["disparity_axis"] == "horizontal" else 0]
+                               camera["matrix"], camera["distortion"]).reshape(-1, 2)
 
 
 class StereoRig:
     def __init__(self, cameras, transform):
         self.cameras = cameras
         self.transform = np.asarray(transform, float)
-        self.rect = rectify(*cameras, self.transform)
+        r, t = self.transform[:3, :3], self.transform[:3, 3]
+        if (not np.isfinite(self.transform).all() or np.linalg.norm(t) < 1e-6 or
+                not np.allclose(r.T @ r, np.eye(3), atol=1e-6) or np.linalg.det(r) <= 0):
+            raise ValueError("无效双目旋转或基线。")
+        x, y, z = t / np.linalg.norm(t)
+        # OpenCV stores left -> right. For column rays a (left), b (right): b.T E a = 0.
+        self.essential = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]]) @ r
+        self.inverse_k = [np.linalg.inv(c["matrix"]) for c in cameras]
+
+    def epipolar_errors(self, left, right):
+        """Symmetric point-to-line RMS in each eye's undistorted pixel coordinates."""
+        a, b = (cv2.convertPointsToHomogeneous(normalized(p, c)).reshape(-1, 3)
+                for p, c in zip((left, right), self.cameras))
+        line_r = a @ self.essential.T
+        residual = np.abs(np.sum(line_r * b, axis=1))
+        # Convert line normals to native pixel units, including unequal focal lengths.
+        distances = []
+        for line, inv in zip((b @ self.essential, line_r), self.inverse_k):
+            norm = np.linalg.norm((line @ inv)[:, :2], axis=1)
+            if np.any(norm < 1e-12):
+                raise ValueError("角点位于极点附近，无法确定极线。")
+            distances.append(residual / norm)
+        return np.hypot(*distances) / np.sqrt(2)
 
     @classmethod
     def load(cls, source):
@@ -73,10 +71,6 @@ class StereoRig:
         try:
             if not fs.isOpened():
                 raise ValueError("无法读取双目外参。")
-            for key in ("R1", "R2", "P1", "P2", "Q"):
-                node = fs.getNode(key)
-                if not node.empty() and not np.allclose(node.mat(), rig.rect[key], atol=1e-5):
-                    raise ValueError("双目内外参不匹配，请使用同一批标定结果。")
             if fs.getNode("validation_status").string() == "not_performed":
                 print("Galaxy Stereo 外参仅使用训练组，未进行独立验证。", flush=True)
         finally:
@@ -130,12 +124,11 @@ class StereoRig:
                              loss=loss, x_scale="jac", max_nfev=20)
 
     def triangulate(self, left, right):
-        a, b = (rectified(p, c, self.rect, i) for i, (p, c) in
-                enumerate(zip((left, right), self.cameras), 1))
-        h = cv2.triangulatePoints(self.rect["P1"], self.rect["P2"], a.T, b.T)
+        a, b = (normalized(p, c) for p, c in zip((left, right), self.cameras))
+        h = cv2.triangulatePoints(np.eye(3, 4), self.transform[:3], a.T, b.T)
         if np.any(np.abs(h[3]) < 1e-10):
             return None
-        xyz = (h[:3] / h[3]).T @ self.rect["R1"]
+        xyz = (h[:3] / h[3]).T
         if (not np.isfinite(xyz).all() or np.any(xyz[:, 2] <= 0)
                 or np.any(xyz @ self.transform[2, :3] + self.transform[2, 3] <= 0)):
             return None

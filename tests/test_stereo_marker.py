@@ -12,7 +12,7 @@ from python.scripts.marker_calibration import checkerboard as b
 from python.scripts.marker_calibration.checkerboard_geometry import fit_board_geometry
 from python.scripts.marker_calibration.geometry import project, transform, validate_held_markers
 from python.scripts.marker_calibration.stereo_tracking import fit_pose, StereoTracking
-from python.scripts.stereo_calibration.rig import FILES, StereoRig, epipolar_errors, pair_profile
+from python.scripts.stereo_calibration.rig import FILES, StereoRig, pair_profile
 from python.scripts.stereo_calibration.pairwise import _save_bundle
 from python.scripts.sensor_capture.preview_frames import PairedFrames
 from test_geometry_covariance import synthetic_problem
@@ -44,19 +44,27 @@ def write_rig(root, rig):
                                   image_width=1920, image_height=1080))
                for name, cam in zip(FILES, rig.cameras)]
     _save_bundle(outputs + [(root / FILES[-1], dict(R=rig.transform[:3, :3],
-                                                     T=rig.transform[:3, 3:], baseline_mm=float(np.linalg.norm(rig.transform[:3, 3])), **rig.rect))])
+                                                     T=rig.transform[:3, 3:], baseline_mm=float(np.linalg.norm(rig.transform[:3, 3])), Q=np.eye(4)))])
 
 
 class StereoMarkerTest(unittest.TestCase):
-    def test_rectified_initialization_and_raw_pose(self):
+    def test_native_pixel_distance(self):
+        cam = dict(matrix=np.diag([1000., 1200., 1.]), distortion=np.zeros(5))
+        for axis in (0, 1):
+            extr = np.eye(4)
+            extr[axis, 3] = -80
+            rig = StereoRig([cam, cam], extr)
+            delta = np.array([[20., 3.]]) if axis == 0 else np.array([[3., 20.]])
+            np.testing.assert_allclose(rig.epipolar_errors(delta, np.zeros_like(delta)), [3.])
+
+    def test_direct_initialization_and_raw_pose(self):
         for vertical in (True, False):
             p = synthetic_problem()
             rig = rig_for_problem(p, vertical)
             geometry, expected = observations(p, rig)
-            self.assertEqual(rig.rect["disparity_axis"], "vertical" if vertical else "horizontal")
             right = p.frames[-1]["right_corners"]
             left = {i: project(pts, expected, rig.cameras[0]) for i, pts in geometry.items()}
-            self.assertLess(np.max(abs(epipolar_errors(left[7], right[7], rig.cameras, rig.rect))), 1e-5)
+            self.assertLess(np.max(abs(rig.epipolar_errors(left[7], right[7]))), 1e-5)
             np.testing.assert_allclose(rig.triangulate(left[7], right[7]), transform(expected, geometry[7]), atol=1e-5)
             pose, used, rms = fit_pose(rig, geometry, left, right)
             np.testing.assert_allclose(pose, expected, atol=1e-6)
