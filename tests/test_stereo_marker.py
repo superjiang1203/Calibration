@@ -72,6 +72,11 @@ class StereoMarkerTest(unittest.TestCase):
             self.assertEqual(set(used), {7, 9})
             self.assertIsNone(fit_pose(rig, geometry, left, {}))
             self.assertIsNone(fit_pose(rig, geometry, right, left))
+            # The coarse match gate must not tighten with validation RMS.
+            with patch.object(rig, "epipolar_errors", return_value=np.full(4, 2.0)):
+                self.assertIsNotNone(fit_pose(rig, geometry, left, right, limit=0.5))
+            with patch.object(rig, "epipolar_errors", return_value=np.full(4, 7.0)):
+                self.assertIsNone(fit_pose(rig, geometry, left, right, limit=5.0))
             damaged = {**right, 9: right[9] + 5}
             rows, _ = validate_held_markers([dict(image="pair", rig=rig, corners=left, right_corners=damaged)],
                                              geometry, rig.cameras[0])

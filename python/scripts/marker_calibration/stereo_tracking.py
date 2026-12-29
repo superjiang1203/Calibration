@@ -10,6 +10,10 @@ from .live_tracking import LiveTracking, tracking_geometry
 from .navigation_tracking import NavigationTracking
 
 
+# Gross left/right mismatch only, independent of the pose reprojection limit.
+MAX_MATCH_EPIPOLAR_RMS_PX = 6.0
+
+
 def align(obj, xyz):
     a, b = obj.mean(axis=0), xyz.mean(axis=0)
     u, _, vt = np.linalg.svd((obj-a).T @ (xyz-b))
@@ -25,8 +29,8 @@ def fit_pose(rig, geometry, left, right, *, limit=3.0):
         try:
             gaps = rig.epipolar_errors(a, b)
         except ValueError:  # Epipole: no unique line for this ID.
-            continue
-        if not np.isfinite(gaps).all() or np.sqrt(np.mean(gaps**2)) > 2 * limit:
+            gaps = None
+        if gaps is not None and (not np.isfinite(gaps).all() or np.sqrt(np.mean(gaps**2)) > MAX_MATCH_EPIPOLAR_RMS_PX):
             continue
         xyz = rig.triangulate(a, b)
         if xyz is not None:

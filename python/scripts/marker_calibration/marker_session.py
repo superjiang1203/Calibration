@@ -404,26 +404,22 @@ class CaptureGroups:
         rays /= np.linalg.norm(rays, axis=1, keepdims=True)
         measured = {str(mid): ray.tolist() for mid, ray in zip(visible, rays)}
         position = -pose[:3, :3].T @ pose[:3, 3]
-        corner_pixels = np.concatenate(list(visible.values()))
-        normalized = cv2.undistortPoints(corner_pixels.reshape(-1, 1, 2), self.k, self.d).reshape(-1, 2)
-        world_rays = (np.c_[normalized, np.ones(len(normalized))] @ pose[:3, :3]).reshape(-1, 4, 3)
-        corner_rays = dict(zip(measured, world_rays))
         if self.targets:
             rejected = []
             for ref in references.copy():
                 previous = [r for r in records if ref in r['target_references']]
                 rays = {str(mid): measured[str(mid)] for mid in self.target_ids[ref] & visible.keys()}
                 try:
-                    self._check_motion(previous, position, rays, corner_rays)
+                    self._check_motion(previous, position, rays)
                 except ValueError as error:
                     rejected.append(f'参考码 {ref}：{error}')
                     references.remove(ref)
                     for mid in self.target_ids[ref] & visible.keys():
-                        del visible[mid], measured[str(mid)], corner_rays[str(mid)]
+                        del visible[mid], measured[str(mid)]
             if not references:
                 raise ValueError('；'.join(rejected))
         else:
-            self._check_motion(records, position, measured, corner_rays)
+            self._check_motion(records, position, measured)
         return {
             'group': self.metadata.get('capture_placement', self.index), 'capture_group': self.index,
             'ids': list(visible), 'ids_source': 'full_resolution',
@@ -431,11 +427,9 @@ class CaptureGroups:
             'split': split,
             'rays': measured, 'board_rotation': pose[:3, :3].tolist(),
             'camera_position': position.tolist(),
-            'corner_rays': {mid: rays.tolist() for mid, rays in corner_rays.items()},
         }
 
-    def _check_motion(self, records, position, measured, corner_rays):
-        epipolar_errors = []
+    def _check_motion(self, records, position, measured):
         for record in records:
             overlap = measured.keys() & record['rays'].keys()
             baseline = position - np.asarray(record['camera_position'])
@@ -444,14 +438,7 @@ class CaptureGroups:
             if overlap and all(np.dot(measured[mid], record['rays'][mid]) > np.cos(np.deg2rad(1))
                                for mid in overlap):
                 raise ValueError('View is too close to a saved view. Move the camera sideways or change height')
-            for mid in overlap:
-                normals = np.cross(baseline, record['corner_rays'][mid])
-                norms = np.linalg.norm(normals, axis=1)
-                valid = norms > 0.05 * np.linalg.norm(baseline)
-                distances = np.abs(np.sum(normals[valid] * corner_rays[mid][valid], axis=1)) / norms[valid]
-                epipolar_errors.extend(distances * min(self.k[0, 0], self.k[1, 1]))
-        if epipolar_errors and np.median(epipolar_errors) > self.options['max_validation_rmse_px']:
-            raise ValueError('Target position appears to have changed. Restore it or start a new group when ready')
+
 
 def live_preview(image, detector, max_dimension=1200, label_state=None):
     """Bound live work to preview pixels; calibration redetects the saved originals."""
