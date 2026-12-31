@@ -113,7 +113,7 @@ def verify_session(session, calibration_dir, options, mode):
     if mode == "sensor_extrinsics":
         left, right = labels
         errors, seen = [], set()
-        static_capture = raw.get("capture_mode") == "static_board_sequential_reads"
+        static_capture = raw.get("capture_mode") in {"static_board_sequential_reads", "host_paired_galaxy"}
         synchronized_capture = raw.get("capture_mode") in {"synchronized_ir", "synchronized_raw_ir"}
         if static_capture:
             print("WARNING: Separate-device exposures are not synchronized. Keep the board and both sensors stationary when each pair is captured.")
@@ -132,7 +132,7 @@ def verify_session(session, calibration_dir, options, mode):
             elif lp not in observations[left] or rp not in observations[right]:
                 reason = "missing_sensor_observation"
             seen.add((lp, rp))
-            delta = capture.get("capture_delta_ms")
+            delta = None if raw.get("capture_mode") == "host_paired_galaxy" else capture.get("capture_delta_ms")
             if reason is None and not static_capture and not synchronized_capture:
                 reason = "unknown_capture_timing_mode"
             if reason is None and synchronized_capture and capture.get("timestamp_basis") not in {"device", "sensor_exposure"}:

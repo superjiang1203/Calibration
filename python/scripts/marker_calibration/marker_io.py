@@ -434,10 +434,6 @@ def detect_session(session, config, camera, preview_dir=None):
             other = (session / row["right_image"]).resolve()
             if other == path or not other.is_relative_to(session.resolve()) or not other.is_file():
                 raise ValueError(f"无效右图路径 {other}")
-            delta = abs(row["right_host_timestamp_us"] - row["frame_host_timestamp_us"]) / 1000
-            if not np.isfinite(delta) or delta > metadata["stereo"]["max_pair_delta_ms"]:
-                dropped.append(dict(info, reason="host_pair_time_limit"))
-                continue
             raw = cv2.imdecode(np.fromfile(other, np.uint8), cv2.IMREAD_UNCHANGED)
             if raw is None:
                 dropped.append(dict(info, reason="unreadable_right_image"))

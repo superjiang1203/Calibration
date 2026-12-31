@@ -497,16 +497,15 @@ def _capture_session(config, session, camera, resume, view):
         from ..stereo_calibration.rig import LABELS
         profile = config["stereo_profile"]
         devices = {s["label"]: [s] for s in profile["sensors"]}
-        limit_ms = profile["capture"]["max_pair_delta_ms"]
         view.device_states = dict.fromkeys(devices, "disconnected")
         view.required_frames = 2
         view.camera_slots = [f"Sensor calibration: {key}" for key in LABELS]
         view.pair_ready = False
         directory = "galaxy_left"
-        metadata.update(stereo=dict(max_pair_delta_ms=limit_ms, timestamp_basis="host_receive",
+        metadata.update(stereo=dict(timestamp_basis="host_receive",
                                     source=str(rig.folder)),
                         sensors=[dict(s, image_directory=s["label"]) for s in profile["sensors"]])
-        view.log(f"Galaxy Stereo · 基线 {np.linalg.norm(rig.transform[:3, 3]):.2f} mm · 主机收帧差 ≤ {limit_ms:g} ms。请停稳后保存。")
+        view.log(f"Galaxy Stereo · 基线 {np.linalg.norm(rig.transform[:3, 3]):.2f} mm · 收帧时间差仅供参考。请停稳后保存。")
         other_detector = create_detector(config['marker']['dictionary'], preview=True)
         other_labels = StableLabels()
     if resume:
@@ -522,7 +521,7 @@ def _capture_session(config, session, camera, resume, view):
                 raise ValueError("双目模型与已保存的数据不一致，请新建会话。")
             if any(not (session / r["right_image"]).is_file() for r in metadata["saved_views"]):
                 raise ValueError("续拍会话缺少右图。")
-            limit_ms = metadata["stereo"]["max_pair_delta_ms"]
+            metadata["stereo"].pop("max_pair_delta_ms", None)
         legacy_pivot = (pivot and metadata.get('calibration_type') == 'marker_geometry'
                         and 'capture_group' not in metadata and metadata.get('marker') == config['marker'])
         if ((metadata.get('calibration_type') != capture_type and not legacy_pivot) or
@@ -625,8 +624,6 @@ def _capture_session(config, session, camera, resume, view):
                      f'{view.group_status["minimum_images"]} 张。每组内保持棋盘与靶标相对位置固定。')
         if resume:
             view.log('续拍当前组时请保持停拍时的摆位。切换组会新开一个摆位，再移动靶标。')
-    if rig:
-        view.host_pair_limit_ms = limit_ms
     frame_number = len(paths)
     title = 'Instrument calibration | SPACE save | Q / ESC finish'
 
@@ -865,7 +862,7 @@ def _capture_session(config, session, camera, resume, view):
                     reader = PairedFrames(adapters, profile["capture"]["timeout_ms"])
                 read_started = time.monotonic()
                 failed = []
-                images, stamps, delta = reader.read(limit_ms, lambda key, error: failed.append((key, error)))
+                images, stamps, delta = reader.read(lambda key, error: failed.append((key, error)))
                 if failed:
                     reader.close()
                     reader = None
@@ -873,7 +870,7 @@ def _capture_session(config, session, camera, resume, view):
                     view.drop_source(adapters, key, error)
                     continue
                 view.host_pair_delta_ms = delta
-                view.pair_ready = delta is not None and delta <= limit_ms
+                view.pair_ready = all(key in images for key in LABELS)
                 if LABELS[1] in images:
                     raw = images[LABELS[1]]
                     rig.check_image(1, raw)
@@ -985,7 +982,7 @@ def _capture_session(config, session, camera, resume, view):
             if key in (32, ord('c'), ord('C')) and pending is None:
                 save_started = time.monotonic()
                 if rig and pair is None:
-                    view.log("两路未连接或主机收帧差超限，未保存。")
+                    view.log("未收到完整的左右图像，未保存。")
                     continue
                 stamp = stamps[LABELS[0]] if rig else int(received * 1e6)
                 imu = config.get('pivot_imu_capture')

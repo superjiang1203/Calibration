@@ -588,8 +588,8 @@ def calibrate_session(session: Path, output_dir: Path, options: dict, mode: str)
                     reject(("intrinsic_training_outlier: " + ", ".join(excluded)) if excluded else
                            "missing_sensor_observation: " + ", ".join(missing))
                     continue
-                delta = capture.get("capture_delta_ms")
-                static_capture = raw.get("capture_mode") == "static_board_sequential_reads"
+                delta = None if raw.get("capture_mode") == "host_paired_galaxy" else capture.get("capture_delta_ms")
+                static_capture = raw.get("capture_mode") in {"static_board_sequential_reads", "host_paired_galaxy"}
                 if delta is None and static_capture:
                     pass  # Independent device clocks cannot support a fake timestamp delta.
                 elif delta is None or not np.isfinite(delta) or delta < 0:

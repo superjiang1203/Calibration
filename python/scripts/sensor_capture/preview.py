@@ -74,7 +74,7 @@ class CaptureView:
         self.title = "相机采集"
         self.device_states = {}
         self.pair_ready = None
-        self.host_pair_limit_ms = self.host_pair_delta_ms = None
+        self.host_pair_delta_ms = None
         self.required_frames = 1
         self.camera_slots = []
         self.settings_pending = False
@@ -226,7 +226,7 @@ class CaptureView:
                             marker_save_feedback=view.marker_save_feedback,
                             title=view.title,
                             devices=dict(view.device_states),
-                            can_save=view.can_save(), host_pair_limit_ms=view.host_pair_limit_ms,
+                            can_save=view.can_save(),
                             host_pair_delta_ms=view.host_pair_delta_ms if len(view.frames) == 2 else None,
                             saving=view.saving,
                             settings_pending=view.settings_pending,

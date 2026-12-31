@@ -95,15 +95,14 @@ class PairedFrames:
         self.pending = {}
         self.fps = {}
 
-    def read(self, limit_ms, on_error=None):
+    def read(self, on_error=None):
         for key, reader in self.readers.items():
-            if key in self.pending:
-                continue
             try:
                 frame = reader.take(self.sequences[key])
             except Exception as error:
                 if on_error is None:
                     raise
+                self.pending.clear()
                 on_error(key, error)
                 return {}, {}, None
             if frame:
@@ -114,12 +113,6 @@ class PairedFrames:
         delta = None
         if len(images) == 2:
             delta = (max(stamps.values()) - min(stamps.values())) / 1000
-            if delta > limit_ms:
-                # Retain only the newer frame for the next pairing attempt.
-                self.pending.pop(min(stamps, key=stamps.get))
-            else:
-                self.pending.clear()
-        else:
             self.pending.clear()
         return images, stamps, delta
 

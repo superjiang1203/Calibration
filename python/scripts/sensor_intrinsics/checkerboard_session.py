@@ -71,8 +71,7 @@ def _capture_session(config, session_path, view):
     shared_ir = len(sensors) == 2 and all(s['sensor_type'] == 'orbbec' and s['stream'].startswith('ir_') for s in sensors) and sensors[0]['sensor_index'] == sensors[1]['sensor_index']
     if dual:
         from ..sensor_capture.preview_frames import PairedFrames
-        view.host_pair_limit_ms = settings["max_pair_delta_ms"]
-        view.log(f"Galaxy Stereo 并行取帧，主机收帧差 ≤ {settings['max_pair_delta_ms']} ms，非硬件同步。拍摄时请停稳。")
+        view.log("Galaxy Stereo 并行取帧，收帧时间差仅供参考。拍摄时请停稳。")
     elif config['mode'] == 'sensor_extrinsics':
         if shared_ir:
             view.log(f"双红外按设备帧时间戳配对，允许差值 ≤ {settings['max_pair_delta_ms']} ms。")
@@ -148,7 +147,7 @@ def _capture_session(config, session_path, view):
                     reader = PairedFrames(adapters, settings['timeout_ms'])
 
                 images, timestamps, delta_ms = reader.read(
-                    settings['max_pair_delta_ms'], lambda key, error: failed.append((key, error)))
+                    lambda key, error: failed.append((key, error)))
                 synchronized = False
                 view.host_pair_delta_ms = delta_ms
                 if failed:
@@ -202,7 +201,7 @@ def _capture_session(config, session_path, view):
                 view.refresh_controls(adapters)
                 failed.clear()
             view.pair_ready = all(label in images for label in labels)
-            if view.pair_ready and (synchronized or dual):
+            if view.pair_ready and synchronized:
                 delta_ms = abs(timestamps[labels[1]] - timestamps[labels[0]]) / 1000
                 view.pair_ready = delta_ms <= settings['max_pair_delta_ms']
             metadata['capture_mode'] = ('host_paired_galaxy' if dual else 'single_camera' if not pattern else

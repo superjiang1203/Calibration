@@ -157,7 +157,7 @@ class StereoMarkerTest(unittest.TestCase):
             for j in range(len(p.frames)):
                 pairs.append(dict(images={key: images[key][j] for key in LABELS},
                                   split='train' if j < 12 else 'test',
-                                  timestamp_basis='host_receive', capture_delta_ms=1.))
+                                  timestamp_basis='host_receive', capture_delta_ms=120.))
             meta = dict(schema_version=2, sensors=sensors, images=images, pairs=pairs, saved_views=pairs,
                         board=dict(pattern_cols=6, pattern_rows=5, square_size_mm=35),
                         capture_split="train", capture_mode="host_paired_galaxy")
@@ -222,7 +222,7 @@ class StereoMarkerTest(unittest.TestCase):
             with patch.object(PairedFrames, "__init__", return_value=None), \
                  patch.object(PairedFrames, "fps", {}, create=True), \
                  patch.object(PairedFrames, "close"), \
-                 patch.object(PairedFrames, "read", return_value=(imgs, dict(zip(LABELS, (11000, 13000))), 2)):
+                 patch.object(PairedFrames, "read", return_value=(imgs, dict(zip(LABELS, (11000, 131000))), 120)):
                 count = _capture_session(config, session, rig.cameras[0], False, view)
             self.assertEqual(count, 1, view.logs)
             views, ids, dropped, _ = detect_session(session, config, rig.cameras[0])
@@ -233,7 +233,7 @@ class StereoMarkerTest(unittest.TestCase):
             meta = json.loads(path.read_text(encoding="utf8"))
             meta["saved_views"][0]["right_host_timestamp_us"] += 50000
             path.write_text(json.dumps(meta), encoding="utf8")
-            self.assertEqual(detect_session(session, config, rig.cameras[0])[2][0]["reason"], "host_pair_time_limit")
+            self.assertFalse(detect_session(session, config, rig.cameras[0])[2])
 
     def test_live_preview_blocks_unpaired_frames_and_saves_nothing(self):
         from python.scripts.sensor_intrinsics.checkerboard_session import _capture_session
@@ -247,7 +247,7 @@ class StereoMarkerTest(unittest.TestCase):
         config.update(board=None, mode="camera_preview", live_tracking=tracking)
         view = CaptureView()
         view.web = True
-        view.key = MagicMock(side_effect=[32, 32, 27])
+        view.key = MagicMock(side_effect=[32, -1, 27])
         def open_pair(adapters, groups):
             adapters.extend((MagicMock(), group) for group in groups.values())
             return True
@@ -262,17 +262,19 @@ class StereoMarkerTest(unittest.TestCase):
                                        (images, dict(zip(LABELS, (75000, 76000))), 1)]
             session = Path(tmp) / "preview"
             _capture_session(config, session, view)
-            tracking.process.assert_called_once()
+            self.assertEqual(tracking.process.call_count, 2)
             self.assertTrue(view.pair_ready)
             self.assertFalse(session.exists())
 
-    def test_pair_drops_earlier_frame_without_reuse(self):
+    def test_pair_accepts_skew_without_reuse(self):
         with patch('python.scripts.sensor_capture.preview_frames.PreviewFrames') as stream:
             frames = PairedFrames([(i, [dict(label=i)]) for i in ("left", "right")], 1000)
-            stream.return_value.take.side_effect = [(1, 1, 1., 30), (1, 2, 1.03, 30), (2, 3, 1.033, 30)]
-            self.assertGreater(frames.read(15)[2], 15)
-            images, _, delta = frames.read(15)
-            self.assertEqual(images, dict(left=3, right=2))
-            self.assertLess(delta, 15)
+            stream.return_value.take.side_effect = [(1, 1, 1., 30), (1, 2, 1.03, 30),
+                                                    (2, 3, 1.033, 30), None, None, (2, 4, 1.2, 30)]
+            images, _, delta = frames.read()
+            self.assertEqual(images, dict(left=1, right=2))
+            self.assertGreater(delta, 15)
+            self.assertEqual(frames.read()[0], dict(left=3))
+            self.assertEqual(frames.read()[0], dict(left=3, right=4))
             self.assertFalse(frames.pending)
             frames.close()
