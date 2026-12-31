@@ -78,6 +78,23 @@ class StereoRig:
         rig.folder = folder
         return rig
 
+    def tracking_preview(self, sensors):
+        """Use sensor binning only for full-resolution MER3 stereo tracking."""
+        if not (len(sensors) == 2 and all(
+                tuple(cam["image_size"]) == (4504, 4504) and
+                (s.get("width"), s.get("height")) == (4504, 4504) and
+                s.get("galaxy_backend", "gxipy") == "gxipy"
+                for s, cam in zip(sensors, self.cameras))):
+            return self, sensors
+        # 2252 binned pixels, cropped at the far edge to the SDK's 8 px increment.
+        # A 2x2 group's centre is at (2x+0.5, 2y+0.5) in full sensor pixels.
+        scale = np.array([[.5, 0, -.25], [0, .5, -.25], [0, 0, 1.]])
+        cameras = [dict(cam, matrix=scale @ cam["matrix"], image_size=[2248, 2248])
+                   for cam in self.cameras]
+        sources = [dict(s, width=2248, height=2248, offset_x=0, offset_y=0,
+                        preview_binning=2) for s in sensors]
+        return StereoRig(cameras, self.transform), sources
+
     def copy_to(self, directory):
         if Path(directory).resolve() == self.folder.resolve():
             return

@@ -116,6 +116,8 @@ class GxipyGalaxySource(FrameSource):
         self._configuration_verified = False
         self._configuration_warnings: list[str] = []
         self._expected_roi: dict[str, int] = {}
+        self.preview_binning = 1
+        self._restore_binning = {}
 
     def _is_implemented(self, name: str) -> bool:
         try:
@@ -410,6 +412,13 @@ class GxipyGalaxySource(FrameSource):
             self._set_enum_if_writable("GainAuto", "Off")
             if self._is_writable("GammaEnable"):
                 self._boolean("GammaEnable").set(False)
+            if self.preview_binning > 1:
+                for name in ("BinningHorizontal", "BinningVertical"):
+                    node = self._integer(name)
+                    self._restore_binning[name] = node.get()
+                    node.set(self.preview_binning)
+                    if node.get() != self.preview_binning:
+                        raise RuntimeError(f"Galaxy {name} did not apply")
             self._set_roi()
             if self.exposure_us is not None:
                 self._set_float_if_writable("ExposureTime", self.exposure_us)
@@ -592,6 +601,12 @@ class GxipyGalaxySource(FrameSource):
             except Exception:
                 pass
             self._streaming = False
+        for name, value in self._restore_binning.items():
+            try:
+                self._integer(name).set(value)
+            except Exception as exc:
+                print(f"Warning: failed to restore {name}: {exc}", flush=True)
+        self._restore_binning.clear()
         try:
             self.camera.close_device()
         except Exception:

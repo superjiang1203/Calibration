@@ -203,8 +203,9 @@ def main(argv=None) -> int:
             profile = pair_profile()
             config.update(sensors=profile["sensors"], capture=profile["capture"])
             if args.tracking_rig:
-                config["live_tracking"] = StereoTracking(
-                    session_path(args.tracking_geometry), StereoRig.load(session_path(args.tracking_rig)))
+                rig = StereoRig.load(session_path(args.tracking_rig))
+                rig, config["sensors"] = rig.tracking_preview(config["sensors"])
+                config["live_tracking"] = StereoTracking(session_path(args.tracking_geometry), rig)
         elif args.tracking_geometry:
             from ..marker_calibration.live_tracking import LiveTracking
 

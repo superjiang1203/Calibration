@@ -90,6 +90,9 @@ def _capture_session(config, session_path, view):
     view.tip_roi_enabled = tracking_active and has_tip
     tracking_error = None
     arrivals = deque()
+    solved = deque()
+    if dual and sensors[0].get('preview_binning'):
+        view.log('Galaxy Stereo · 2×2 硬件像素合并，2248×2248，预览内参已换算。')
     preview_only = config['mode'] == 'camera_preview'
     threaded_preview = view.web and preview_only and len(labels) == 1
     if threaded_preview and tracking is not None:
@@ -227,6 +230,11 @@ def _capture_session(config, session_path, view):
                     tracking_ms = (time.perf_counter() - started) * 1000
                 else:
                     tracking.reset()
+                now = time.monotonic()
+                if view.pair_ready and tracking.solution is not None:
+                    solved.append(now)
+                while solved and now - solved[0] > 2:
+                    solved.popleft()
             for label in labels:
                 image = images.get(label)
                 name = f'Sensor calibration: {label}'
@@ -242,7 +250,7 @@ def _capture_session(config, session_path, view):
                 elif not pattern:
                     display = image if image.dtype == np.uint8 else prepare_gray8(image)
                     preview, _ = preview_image(display, settings['preview_max_width'], settings['preview_max_height'],
-                                               interpolation=cv2.INTER_LINEAR if threaded_preview else cv2.INTER_AREA)
+                                               interpolation=cv2.INTER_LINEAR if threaded_preview or dual else cv2.INTER_AREA)
                     tip_roi = None
                     enabled = view.tracking_enabled
                     if enabled != tracking_active:
@@ -291,6 +299,7 @@ def _capture_session(config, session_path, view):
                     view.preview_timing = {
                         'acquisition_fps': acquisition_fps, 'tracking_ms': tracking_ms,
                         'processing_fps': processing_fps,
+                        'stereo_pose_fps': (len(solved) / 2 if dual and enabled and tracking is not None else None),
                         'skipped_frames': skipped if threaded_preview else None,
                         'processing_ms': (time.perf_counter() - processing_started) * 1000,
                         'imu_hz': ekf.imu_hz if show_tracking and ekf is not None else None,

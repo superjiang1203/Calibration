@@ -142,7 +142,7 @@ class CaptureView:
         read_rate = rate(self.frame_count) if acquisition is None else f"{acquisition:.1f}"
         print(f"PERF preview window_s={elapsed:.2f} frames={self.frame_count} "
               f"read_fps={read_rate} process_fps={rate(self.frame_count)} "
-              f"publish_fps={rate(self.jpeg_count)} browser_fps={browser} "
+              f"pose_fps={timing.get('stereo_pose_fps')} publish_fps={rate(self.jpeg_count)} browser_fps={browser} "
               f"read_wait_ms={1000 * self.read_total / self.frame_count:.1f} "
               f"process_ms={1000 * self.processing_total / self.frame_count:.1f} "
               f"jpeg_ms={1000 * self.jpeg_total / max(1, self.jpeg_count):.1f} "
@@ -695,11 +695,13 @@ class CaptureView:
             self.next_group.clear()
             return ord("n")
         now = time.monotonic()
-        if self.images and now >= self.next_preview:
+        # Publish each new stereo pose immediately. Browser polling remains capped at 30 Hz.
+        stereo = self.pair_ready and (self.preview_timing or {}).get("stereo_pose_fps") is not None
+        if self.images and (stereo or now >= self.next_preview):
             interval = 1 / 30
             # Preserve the 30 Hz clock when a camera frame arrives between ticks.
             # Restart after a stall instead of replaying missed publications.
-            if now - self.next_preview >= interval:
+            if stereo or now - self.next_preview >= interval:
                 self.next_preview = now + interval
             else:
                 self.next_preview += interval

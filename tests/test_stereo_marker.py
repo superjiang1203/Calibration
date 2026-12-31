@@ -48,6 +48,22 @@ def write_rig(root, rig):
 
 
 class StereoMarkerTest(unittest.TestCase):
+    def test_tracking_binning_preserves_ray_and_original_calibration(self):
+        rig = rig_for_problem(synthetic_problem())
+        for cam in rig.cameras:
+            cam["image_size"] = [4504, 4504]
+        sensors = [dict(width=4504, height=4504) for _ in range(2)]
+        preview, sources = rig.tracking_preview(sensors)
+        self.assertEqual(sources[1]["preview_binning"], 2)
+        self.assertEqual(sensors[1]["width"], 4504)
+        for old, new in zip(rig.cameras, preview.cameras):
+            self.assertEqual(new["image_size"], [2248, 2248])
+            raw = old["matrix"] @ np.array([.05, -.1, 1.])
+            small = new["matrix"] @ np.array([.05, -.1, 1.])
+            np.testing.assert_allclose(small[:2] * 2 + .5, raw[:2])
+        np.testing.assert_array_equal(preview.transform, rig.transform)
+        self.assertIs(preview.tracking_preview(sources)[0], preview)
+
     def test_native_pixel_distance(self):
         cam = dict(matrix=np.diag([1000., 1200., 1.]), distortion=np.zeros(5))
         for axis in (0, 1):

@@ -88,12 +88,14 @@ class StereoTracking:
                 pixels = project(self.points[mid], eye, camera)
                 outline = np.rint(pixels * scale).astype(np.int32)
                 cv2.polylines(display, [outline], True, (66, 235, 172), 2)
-                cv2.putText(display, str(mid), tuple(outline[0]), 0, .53, (70, 240, 255), 2)
+                if np.ptp(outline, axis=0).min() >= 32:
+                    cv2.putText(display, str(mid), tuple(outline[0]), 0, .53, (70, 240, 255), 2)
             axes = project(np.vstack([np.zeros(3), 16*np.eye(3)]), eye, camera)
             axes = np.rint(axes * scale).astype(np.int32)
             for end, color in zip(axes[1:], [(0,0,255), (0,255,0), (255,100,30)]):
                 cv2.line(display, tuple(axes[0]), tuple(end), color, 2)
             lines[0] += f"  RMS L/R {rms[0]:.2f}/{rms[1]:.2f} px"
+            lines.append("IDs: " + ", ".join(map(str, sorted(used))))
             lines.append("Left XYZ mm: %.2f %.2f %.2f" % tuple(pose[:3, 3]))
             if self.tip is not None:
                 tip = transform(pose, self.tip)

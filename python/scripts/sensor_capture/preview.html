@@ -780,6 +780,7 @@ async function refresh() {
                 '追踪耗时 ' + metric(timing.tracking_ms, 'ms'),
                 '取帧后至预览就绪 ' + metric(timing.processing_ms, 'ms'),
             ];
+            if (timing.stereo_pose_fps != null) readings.splice(2, 0, '双目有效追踪 ' + metric(timing.stereo_pose_fps, 'fps'));
             if (timing.imu_hz != null) readings.push('IMU 采样 ' + metric(timing.imu_hz, 'Hz'));
             if (timing.skipped_frames > 0) readings.push('已跳过旧帧 ' + timing.skipped_frames);
             previewTiming.textContent = readings.join(' · ');
