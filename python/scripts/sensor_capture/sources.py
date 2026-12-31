@@ -58,12 +58,7 @@ def open_sources(sensors):
         if sensor['sensor_type'] == 'orbbec' and sensor['stream'].startswith('ir_'):
             ir_groups.setdefault(sensor['sensor_index'], []).append(sensor)
         else:
-            source = create_frame_source(sensor_options(sensor))
-            if sensor.get("preview_binning"):
-                if not isinstance(source, GxipyGalaxySource):
-                    raise ValueError("Galaxy stereo binning requires gxipy")
-                source.preview_binning = sensor["preview_binning"]
-            adapters.append((source, [sensor]))
+            adapters.append((create_frame_source(sensor_options(sensor)), [sensor]))
     adapters.extend((OrbbecIRSource(group), group) for group in ir_groups.values())
     try:
         for adapter, _ in adapters:

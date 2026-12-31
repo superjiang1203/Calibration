@@ -58,7 +58,7 @@ class StereoTracking:
     def __init__(self, geometry_path, rig):
         self.rig = rig
         dictionary, self.points, self.tip = tracking_geometry(geometry_path)
-        self.trackers = [NavigationTracking(dictionary, self.points) for _ in rig.cameras]
+        self.trackers = [NavigationTracking(dictionary, self.points, full_resolution=True) for _ in rig.cameras]
         self.reset()
 
     def reset(self):

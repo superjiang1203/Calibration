@@ -48,22 +48,6 @@ def write_rig(root, rig):
 
 
 class StereoMarkerTest(unittest.TestCase):
-    def test_tracking_binning_preserves_ray_and_original_calibration(self):
-        rig = rig_for_problem(synthetic_problem())
-        for cam in rig.cameras:
-            cam["image_size"] = [4504, 4504]
-        sensors = [dict(width=4504, height=4504) for _ in range(2)]
-        preview, sources = rig.tracking_preview(sensors)
-        self.assertEqual(sources[1]["preview_binning"], 2)
-        self.assertEqual(sensors[1]["width"], 4504)
-        for old, new in zip(rig.cameras, preview.cameras):
-            self.assertEqual(new["image_size"], [2248, 2248])
-            raw = old["matrix"] @ np.array([.05, -.1, 1.])
-            small = new["matrix"] @ np.array([.05, -.1, 1.])
-            np.testing.assert_allclose(small[:2] * 2 + .5, raw[:2])
-        np.testing.assert_array_equal(preview.transform, rig.transform)
-        self.assertIs(preview.tracking_preview(sources)[0], preview)
-
     def test_native_pixel_distance(self):
         cam = dict(matrix=np.diag([1000., 1200., 1.]), distortion=np.zeros(5))
         for axis in (0, 1):
@@ -119,6 +103,15 @@ class StereoMarkerTest(unittest.TestCase):
                 self.assertTrue(report["passed"])
                 np.testing.assert_allclose(xyz[7], geometry[7], atol=.1)
 
+    def test_native_stereo_reacquisition(self):
+        from python.scripts.marker_calibration.navigation_tracking import NavigationTracking
+        tracker = NavigationTracking("DICT_4X4_100", {}, full_resolution=True)
+        tracker.detector = MagicMock()
+        tracker.detector.detectMarkers.return_value = ([], None, [])
+        image = np.zeros((4504, 4504), np.uint8)
+        tracker.detect(image)
+        self.assertIs(tracker.detector.detectMarkers.call_args.args[0], image)
+
     def test_rig_roundtrip_and_preview(self):
         p = synthetic_problem()
         rig = rig_for_problem(p)
@@ -135,6 +128,7 @@ class StereoMarkerTest(unittest.TestCase):
                                             tip_offset_source="fixed_sphere_center_multi_pose_pivot",
                                             tip_offset=[0, 0, -100])), encoding="utf-8")
             tracker = StereoTracking(path, loaded)
+            self.assertTrue(all(t.full_resolution for t in tracker.trackers))
             image = np.zeros((1080, 1920), np.uint8)
             f = p.frames[-1]
             with patch.object(tracker.trackers[0], 'detect', return_value=list(f["corners"].items())), \

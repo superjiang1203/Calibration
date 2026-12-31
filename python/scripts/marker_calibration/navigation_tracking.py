@@ -7,7 +7,8 @@ import numpy as np
 
 
 class NavigationTracking:
-    def __init__(self, dictionary, points):
+    def __init__(self, dictionary, points, *, full_resolution=False):
+        self.full_resolution = full_resolution
         parameters = cv2.aruco.DetectorParameters()
         parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
         parameters.cornerRefinementWinSize = 2
@@ -57,7 +58,7 @@ class NavigationTracking:
                 self.misses = 0
                 corners = [corner + np.array([x, y], np.float32) for corner in corners]
         if ids is None:
-            scale = min(1.0, 2048 / max(image_size))
+            scale = 1.0 if self.full_resolution else min(1.0, 2048 / max(image_size))
             search = cv2.resize(image, None, fx=scale, fy=scale) if scale < 1 else image
             corners, ids, _ = self.detector.detectMarkers(search)
             if scale < 1:

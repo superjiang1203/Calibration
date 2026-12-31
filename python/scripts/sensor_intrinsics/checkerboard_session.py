@@ -91,8 +91,6 @@ def _capture_session(config, session_path, view):
     tracking_error = None
     arrivals = deque()
     solved = deque()
-    if dual and sensors[0].get('preview_binning'):
-        view.log('Galaxy Stereo · 2×2 硬件像素合并，2248×2248，预览内参已换算。')
     preview_only = config['mode'] == 'camera_preview'
     threaded_preview = view.web and preview_only and len(labels) == 1
     if threaded_preview and tracking is not None:
